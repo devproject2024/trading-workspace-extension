@@ -1,4 +1,5 @@
 const bridge = 'http://127.0.0.1:43871';
+let previousScreenshot = 0;
 
 chrome.sidePanel.setPanelBehavior({openPanelOnActionClick: true});
 
@@ -18,6 +19,28 @@ async function conversationRequest(message) {
   if (!response) throw Object.assign(new Error('The conversation reader is unavailable. Reload the ChatGPT tab and try again.'), {code:'reader_no_response'});
   if (response.error) throw Object.assign(new Error(response.error), {code: response.code || 'reader_failed'});
   return response?.value;
+}
+
+async function visibleTabImage(sender, visual) {
+  const {id, windowId} = sender.tab;
+  const url = sender.url;
+  const stillActive = async () => {
+    const [tab] = await chrome.tabs.query({active: true, windowId});
+    return tab?.id === id && tab.url === url;
+  };
+  if (visual) await new Promise(resolve => setTimeout(resolve, Math.max(0, 550 - (Date.now() - previousScreenshot))));
+  if (!await stillActive()) throw Object.assign(new Error('Keep the ChatGPT tab active during visual capture.'), {code:'visual_tab_changed'});
+  previousScreenshot = Date.now();
+  let switched = false;
+  const trackActivation = change => { if (change.windowId === windowId && change.tabId !== id) switched = true; };
+  let data;
+  chrome.tabs.onActivated.addListener(trackActivation);
+  try { data = await chrome.tabs.captureVisibleTab(windowId, visual ? {format:'jpeg', quality:90} : {format:'png'}); }
+  catch {
+    throw Object.assign(new Error('Click the Trading Workspace icon in Chrome’s toolbar on the ChatGPT tab, then try visual capture again.'), {code:'visual_permission'});
+  } finally { chrome.tabs.onActivated.removeListener(trackActivation); }
+  if (switched || !await stillActive()) throw Object.assign(new Error('The active tab changed. Try again with ChatGPT in front.'), {code:'visual_tab_changed'});
+  return data;
 }
 
 async function captureArchive(message) {
@@ -64,6 +87,7 @@ async function handle(message) {
   switch (message.type) {
     case 'scan': return conversationRequest(message);
     case 'extract': return conversationRequest(message);
+    case 'visual': return conversationRequest(message);
     case 'archive': return captureArchive(message);
     case 'pair': {
       const batches = await localRequest('/batches', 'GET', undefined, message.key);
@@ -86,8 +110,8 @@ async function handle(message) {
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return;
-  if (message.type === 'snapshot' && sender.tab?.active && /^https:\/\/(chatgpt\.com|chat\.openai\.com)\//.test(sender.url || '')) {
-    chrome.tabs.captureVisibleTab(sender.tab.windowId, {format: 'png'}).then(value => reply({value}), () => reply({error: 'Click the Chrome toolbar extension icon to allow a visual snapshot.'}));
+  if (message.type === 'snapshot' && sender.frameId === 0 && sender.tab && /^https:\/\/(chatgpt\.com|chat\.openai\.com)\//.test(sender.url || '')) {
+    visibleTabImage(sender, message.visual === true).then(value => reply({value}), error => reply({error:error.message, code:error.code}));
     return true;
   }
   if (message.type === 'openPanel' && sender.tab?.id) {

@@ -161,7 +161,7 @@ let preferredBatch = 'inbox';
 
 function setStatus(message) { status.textContent = message; }
 async function request(type, values = {}) {
-  const windowId = ['scan', 'extract', 'archive'].includes(type) ? (await chrome.windows.getCurrent()).id : undefined;
+  const windowId = ['scan', 'extract', 'archive', 'visual'].includes(type) ? (await chrome.windows.getCurrent()).id : undefined;
   const reply = await chrome.runtime.sendMessage({type, windowId, ...values});
   if (!reply || reply.error) {
     recordDiagnostic('request_failed', {request: type, code: reply?.code || 'no_response'});
@@ -243,10 +243,11 @@ async function refreshMessages(keepSelection = false) {
     label.append(check, element('span', message.role === 'user' ? 'You' : 'ChatGPT', 'muted'), excerpt);
     messageList.append(label);
   }
-  if (!messages.length) messageList.append(element('p', 'Try full chat page capture if the conversation is visible.', 'muted'));
+  if (!messages.length) messageList.append(element('p', 'Turn markers unavailable. Visual capture uses the page as it appears on screen.', 'muted'));
   updateCount();
-  setStatus(messages.length ? 'Found ' + messages.length + ' loaded messages. Review your selection.' : 'No individual turns detected. Use Capture with Chrome for the page and its embedded content.');
+  setStatus(messages.length ? 'Found ' + messages.length + ' loaded messages. Review your selection.' : 'No individual turns detected. Capture page as shown can still save the rendered chat.');
 }
+selection.append(action('Capture page as shown', () => runExport(true, 'notes', false, false, true)));
 selection.append(action('Refresh chat', () => refreshMessages(true)));
 selection.append(action('Download full page HTML', () => runExport(true)));
 selection.append(action('Send entire chat to Notes', () => runExport(true, 'notes')));
@@ -328,14 +329,14 @@ function downloadHtml(note) {
   recordDiagnostic('html_downloaded');
 }
 
-async function runExport(forcePage = false, pageFormat = 'html', captureSelection = false, forceArchive = false) {
+async function runExport(forcePage = false, pageFormat = 'html', captureSelection = false, forceArchive = false, visual = false) {
   if (busy) return;
   if (captureSelection && !source) {
     await refreshMessages();
     if (!source) return;
   }
   const capturePage = forcePage || pageMode.checked;
-  const useArchive = !captureSelection && capturePage && (forceArchive || !messages.length || !source);
+  const useArchive = !visual && !captureSelection && capturePage && (forceArchive || !messages.length || !source);
   const scan = capturePage || captureSelection ? {source, messages: []} : await request('scan');
   const live = new Map(scan.messages.map(message => [message.key, message]));
   if (source !== scan.source) {
@@ -352,16 +353,20 @@ async function runExport(forcePage = false, pageFormat = 'html', captureSelectio
   }
   const chosenFormat = forcePage || captureSelection ? pageFormat : format.value;
   const name = title.value.trim() || 'ChatGPT lesson';
-  const fingerprint = JSON.stringify([source, capturePage, captureSelection, useArchive, name, batch.value, selected.map(item => [item.key, item.text])]);
+  const fingerprint = JSON.stringify([source, capturePage, captureSelection, useArchive, visual, name, batch.value, selected.map(item => [item.key, item.text])]);
   if (retry?.fingerprint !== fingerprint) retry = {fingerprint, id: crypto.randomUUID()};
   busy = true;
   updateCount();
   setStatus(captureSelection ? 'Preparing highlighted text…' : capturePage ? 'Preparing full chat page…' : 'Preparing selected messages…');
-  recordDiagnostic('export_started', {mode: captureSelection ? 'highlight' : capturePage ? 'page' : 'messages', method: useArchive ? 'chrome_snapshot' : 'dom', format: chosenFormat, selected: selected.length});
+  recordDiagnostic('export_started', {mode: captureSelection ? 'highlight' : capturePage ? 'page' : 'messages', method: visual ? 'visual' : useArchive ? 'chrome_snapshot' : 'dom', format: chosenFormat, selected: selected.length});
   let stage = 'capture';
   let note;
   try {
-    if (useArchive) {
+    if (visual) {
+      setStatus('Capturing the page as shown. Keep the ChatGPT tab active.');
+      note = await request('visual', {source, title:name, batchId:batch.value, id:retry.id});
+      recordDiagnostic('visual_capture_complete', {images:note.images, incomplete:note.incomplete});
+    } else if (useArchive) {
       setStatus('Reading Chrome’s page snapshot…');
       const snapshot = await request('archive', {source});
       note = await archiveNote(snapshot, name, batch.value, retry.id);
@@ -376,7 +381,7 @@ async function runExport(forcePage = false, pageFormat = 'html', captureSelectio
       recordDiagnostic('notes_saved');
       await chrome.storage.local.set({preferredBatch: note.batchId});
       retry = null;
-      setStatus('Saved to ' + (batch.selectedOptions[0]?.textContent || 'Notes') + '.');
+      setStatus((note.incomplete ? 'Partial visual capture saved to ' : 'Saved to ') + (batch.selectedOptions[0]?.textContent || 'Notes') + '.');
     } else if (chosenFormat === 'html') {
       downloadHtml(note);
       setStatus('HTML downloaded.');

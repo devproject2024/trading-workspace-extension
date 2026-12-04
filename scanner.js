@@ -78,14 +78,18 @@ function conversationScroller() {
   const anchor = readableThreadScopes().map(scope => scope.querySelector(messageSelector)).find(Boolean);
   const isScroller = node => node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 4 &&
     /auto|scroll|overlay/.test(node.ownerDocument.defaultView.getComputedStyle(node).overflowY);
-  for (let node = anchor?.parentElement || thread; node; node = node.parentElement) {
-    if (isScroller(node)) return node;
+  if (anchor) {
+    for (let node = anchor.parentElement; node; node = node.parentElement) {
+      if (isScroller(node)) return node;
+    }
+    return anchor.ownerDocument.scrollingElement;
   }
-  if (anchor && anchor.ownerDocument !== document) return anchor.ownerDocument.scrollingElement;
-  if (thread && !anchor) {
-    const nested = [...thread.querySelectorAll('div, section')].find(node => !node.closest('aside, nav, form') && isScroller(node));
-    if (nested) return nested;
-  }
+  const scopes = thread ? [thread] : [...document.querySelectorAll('main, [role="main"]')];
+  const candidates = scopes.flatMap(scope => [scope, ...scope.querySelectorAll('div, section')]).filter(node =>
+    !node.closest('[hidden], [aria-hidden="true"], [inert], aside, nav, form') && isScroller(node));
+  candidates.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight);
+  if (candidates.length) return candidates[0];
+  for (let node = thread?.parentElement; node; node = node.parentElement) if (isScroller(node)) return node;
   return document.scrollingElement;
 }
 
@@ -154,6 +158,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return;
   if (message.type === 'scan') {
     scanWhenReady().then(reply, error => reply({error:error.message}));
+    return true;
+  }
+  if (message.type === 'visual') {
+    captureVisualPage(message).then(value => reply({value}), error => reply({error:error.message, code:error.code}));
     return true;
   }
   if (message.type === 'extract') {

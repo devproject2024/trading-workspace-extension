@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "minimum_chrome_version": "116",
   "name": "Trading Workspace",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "Export selected ChatGPT messages to your local Windows trading workspace.",
   "permissions": ["storage", "sidePanel", "activeTab", "pageCapture"],
   "host_permissions": ["http://127.0.0.1/*", "https://chatgpt.com/*", "https://chat.openai.com/*"],
@@ -11,7 +11,7 @@
   "side_panel": {"default_path": "panel.html"},
   "content_scripts": [{
     "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
-    "js": ["export.js", "scanner.js"],
+    "js": ["export.js", "visual.js", "scanner.js"],
     "run_at": "document_idle"
   }]
 }
