@@ -8,7 +8,7 @@ In the Windows app, Settings > Copy pairing key copies your local pairing key. P
 
 Refresh chat rescans loaded conversation messages, including offscreen content and alternate turn markup. Messages not loaded by ChatGPT must first be loaded in the conversation. Switching conversations requires a fresh review before export.
 
-Enable **Capture full chat page** to export the loaded main content as one document, even if the message picker cannot identify individual turns. The capture excludes navigation, the composer, and form field values. This mode uses the same Notes, Markdown, and PDF destinations.
+Use **Send entire chat to Notes** to collect the conversation as you would by scrolling from top to bottom. The capture assembles the turns in order and restores your scroll position. **Download full page HTML** saves the same capture as a file. When there are no recognized turns, the extension exports the loaded main content. Only turns the website mounts during capture can be included.
 
 If an export fails, reproduce the issue and choose **Download log**. The log contains recent operation timestamps, counts, and error codes. It excludes chat content, note titles, URLs, and pairing keys.
 

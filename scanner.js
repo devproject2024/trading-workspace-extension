@@ -36,6 +36,74 @@ function readConversation() {
   });
 }
 
+function conversationScroller() {
+  const anchor = document.querySelector(turnSelector + ', ' + roleSelector + ', ' + renderedSelector);
+  for (let node = anchor?.parentElement; node; node = node.parentElement) {
+    if (node.scrollHeight > node.clientHeight + 4 && /auto|scroll|overlay/.test(getComputedStyle(node).overflowY)) return node;
+  }
+  return document.scrollingElement;
+}
+
+async function captureConversation(message) {
+  const source = location.origin + location.pathname;
+  const scroller = conversationScroller();
+  const originalTop = scroller?.scrollTop;
+  const originalAnchor = scroller?.style.getPropertyValue('overflow-anchor');
+  const originalPriority = scroller?.style.getPropertyPriority('overflow-anchor');
+  const collect = async () => {
+    const turns = new Set();
+    const doc = document.implementation.createDocument(null, 'notes');
+    const budget = {remaining: 5_000_000, page: false};
+    // Snapshot each mounted turn before a virtualized list can detach it.
+    const remember = async () => {
+      for (const turn of readConversation()) {
+        const stable = turn.content.getAttribute('data-turn-id') ||
+          turn.content.getAttribute('data-message-id') ||
+          turn.content.querySelector('[data-message-id]')?.getAttribute('data-message-id');
+        const identity = stable ? turn.role + ':' + stable : turn.role + ':' + turn.text + ':' + turn.key;
+        if (turns.has(identity)) continue;
+        turns.add(identity);
+        await appendTurns(doc, [turn], budget);
+      }
+    };
+    if (scroller && scroller.scrollHeight > scroller.clientHeight + 4) {
+      scroller.scrollTo({top: 0, behavior: 'instant'});
+      await new Promise(resolve => setTimeout(resolve, 350));
+      // Older turns can be prepended after the first scroll to the top.
+      for (let attempt = 0; attempt < 4 && scroller.scrollTop > 4; attempt++) {
+        scroller.scrollTo({top: 0, behavior: 'instant'});
+        await new Promise(resolve => setTimeout(resolve, 350));
+      }
+      for (let step = 0; step < 150; step++) {
+        if (source !== location.origin + location.pathname) throw new Error('The conversation changed during capture.');
+        await remember();
+        if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4) break;
+        const before = scroller.scrollTop;
+        scroller.scrollTo({top: before + Math.max(100, scroller.clientHeight * 0.8), behavior: 'instant'});
+        await new Promise(resolve => setTimeout(resolve, 100));
+        if (scroller.scrollTop === before) break;
+        if (step === 149) throw new Error('The chat exceeded the scroll capture limit. Export it in sections.');
+      }
+    } else await remember();
+    if (turns.size) return finishNote(doc, message.title, message.batchId, message.id);
+    const main = document.querySelector('main, [role="main"]');
+    const content = main && (main.textContent.trim() || main.querySelector('img, svg, canvas, iframe')) ? main : document.body;
+    return exportNote([{role:'page', content}], message.title, message.batchId, message.id);
+  };
+  try {
+    scroller?.style.setProperty('overflow-anchor', 'none', 'important');
+    const note = await collect();
+    if (source !== location.origin + location.pathname) throw new Error('The conversation changed during capture.');
+    return note;
+  } finally {
+    if (scroller) {
+      if (source === location.origin + location.pathname) scroller.scrollTo({top: originalTop, behavior: 'instant'});
+      if (originalAnchor) scroller.style.setProperty('overflow-anchor', originalAnchor, originalPriority);
+      else scroller.style.removeProperty('overflow-anchor');
+    }
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return;
   if (message.type === 'scan') {
@@ -48,9 +116,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       return;
     }
     if (message.page) {
-      const main = document.querySelector('main, [role="main"]');
-      const content = main && (main.textContent.trim() || main.querySelector('img, svg, canvas, iframe')) ? main : document.body;
-      exportNote([{role:'page', content}], message.title, message.batchId, message.id)
+      captureConversation(message)
         .then(value => reply({value}), error => reply({error:error.message}));
       return true;
     }

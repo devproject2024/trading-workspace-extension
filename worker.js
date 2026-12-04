@@ -3,12 +3,14 @@ const bridge = 'http://127.0.0.1:43871';
 chrome.sidePanel.setPanelBehavior({openPanelOnActionClick: true});
 
 async function conversationRequest(message) {
-  const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+  const window = Number.isInteger(message.windowId) && message.windowId >= 0 ?
+    {windowId: message.windowId} : {lastFocusedWindow: true};
+  const [tab] = await chrome.tabs.query({active: true, ...window});
   if (!tab?.id) throw new Error('Open a ChatGPT conversation in the active tab.');
   let response;
   try { response = await chrome.tabs.sendMessage(tab.id, message, {frameId: 0}); }
   catch { throw new Error('Open ChatGPT and reload the tab after updating this extension.'); }
-  if (!response) throw new Error('The conversation reader is unavailable. Reload the ChatGPT tab and try again.');
+  if (!response) throw Object.assign(new Error('The conversation reader is unavailable. Reload the ChatGPT tab and try again.'), {code:'reader_no_response'});
   if (response?.error) throw new Error(response.error);
   return response?.value;
 }
@@ -37,7 +39,7 @@ async function localRequest(path, method = 'GET', body, suppliedKey) {
 
 async function handle(message) {
   switch (message.type) {
-    case 'scan': return conversationRequest({type: 'scan'});
+    case 'scan': return conversationRequest(message);
     case 'extract': return conversationRequest(message);
     case 'pair': {
       const batches = await localRequest('/batches', 'GET', undefined, message.key);

@@ -161,7 +161,8 @@ let preferredBatch = 'inbox';
 
 function setStatus(message) { status.textContent = message; }
 async function request(type, values = {}) {
-  const reply = await chrome.runtime.sendMessage({type, ...values});
+  const windowId = type === 'scan' || type === 'extract' ? (await chrome.windows.getCurrent()).id : undefined;
+  const reply = await chrome.runtime.sendMessage({type, windowId, ...values});
   if (!reply || reply.error) {
     recordDiagnostic('request_failed', {request: type, code: reply?.code || 'no_response'});
     throw Object.assign(new Error(reply?.error || 'The extension is unavailable. Reload this chat and try again.'), {code: reply?.code});
@@ -248,6 +249,7 @@ async function refreshMessages(keepSelection = false) {
 }
 selection.append(action('Refresh chat', () => refreshMessages(true)));
 selection.append(action('Download full page HTML', () => runExport(true)));
+selection.append(action('Send entire chat to Notes', () => runExport(true, 'notes')));
 selection.append(action('Download log', downloadLog));
 
 let pendingLog = Promise.resolve();
@@ -323,7 +325,7 @@ function downloadHtml(note) {
   recordDiagnostic('html_downloaded');
 }
 
-async function runExport(forcePage = false) {
+async function runExport(forcePage = false, pageFormat = 'html') {
   if (busy) return;
   if (forcePage && !source) {
     await refreshMessages();
@@ -344,7 +346,7 @@ async function runExport(forcePage = false) {
     setStatus('Messages changed. Review the selection and export again.');
     return;
   }
-  const chosenFormat = forcePage ? 'html' : format.value;
+  const chosenFormat = forcePage ? pageFormat : format.value;
   const name = title.value.trim() || 'ChatGPT lesson';
   const fingerprint = JSON.stringify([source, capturePage, name, batch.value, selected.map(item => [item.key, item.text])]);
   if (retry?.fingerprint !== fingerprint) retry = {fingerprint, id: crypto.randomUUID()};

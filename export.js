@@ -171,9 +171,7 @@ async function copyContent(node, parent, output, budget, depth = 0) {
   }
 }
 
-async function exportNote(messages, title, batchId, id) {
-  const doc = document.implementation.createDocument(null, 'notes');
-  const budget = {remaining: 5_000_000, page: messages[0]?.role === 'page'};
+async function appendTurns(doc, messages, budget) {
   for (const message of messages) {
     const article = doc.createElement('article');
     article.setAttribute('data-role', message.role);
@@ -186,10 +184,19 @@ async function exportNote(messages, title, batchId, id) {
     }
     doc.documentElement.append(article);
   }
+}
+
+function finishNote(doc, title, batchId, id) {
   const rich = new XMLSerializer().serializeToString(doc);
   const parsed = new DOMParser().parseFromString(rich, 'application/xml');
   if (parsed.documentElement.localName !== 'notes') throw new Error('The page contains markup that could not be exported.');
   return {id, title, batchId, rich, source: location.origin + location.pathname};
+}
+
+async function exportNote(messages, title, batchId, id) {
+  const doc = document.implementation.createDocument(null, 'notes');
+  await appendTurns(doc, messages, {remaining: 5_000_000, page: messages[0]?.role === 'page'});
+  return finishNote(doc, title, batchId, id);
 }
 
 function markdown(node) {
