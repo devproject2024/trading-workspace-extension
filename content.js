@@ -161,7 +161,7 @@ let preferredBatch = 'inbox';
 
 function setStatus(message) { status.textContent = message; }
 async function request(type, values = {}) {
-  const windowId = ['scan', 'extract', 'archive', 'visual'].includes(type) ? (await chrome.windows.getCurrent()).id : undefined;
+  const windowId = ['scan', 'extract', 'archive', 'visual', 'probe_visual'].includes(type) ? (await chrome.windows.getCurrent()).id : undefined;
   const reply = await chrome.runtime.sendMessage({type, windowId, ...values});
   if (!reply || reply.error) {
     recordDiagnostic('request_failed', {request: type, code: reply?.code || 'no_response'});
@@ -259,8 +259,10 @@ let pendingLog = Promise.resolve();
 function recordDiagnostic(event, details = {}) {
   pendingLog = pendingLog.then(async () => {
     const {diagnostics = []} = await chrome.storage.local.get('diagnostics');
-    diagnostics.push({time: new Date().toISOString(), event, ...details});
+    const entry = {time: new Date().toISOString(), event, ...details};
+    diagnostics.push(entry);
     await chrome.storage.local.set({diagnostics: diagnostics.slice(-200)});
+    publishDiagnostic(entry);
   }).catch(() => {});
 }
 
@@ -412,3 +414,4 @@ async function runExport({fullPage = false, destination, captureSelection = fals
 }
 
 openDrawer();
+installDiagnostics();

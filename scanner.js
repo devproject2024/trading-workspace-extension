@@ -213,7 +213,7 @@ launcher.type = 'button';
 launcher.setAttribute('aria-label', 'Open Trading Notes side panel');
 Object.assign(launcher.style, {position: 'fixed', right: '24px', bottom: '110px', zIndex: '2147483000', background: '#202020', color: '#fcfcfc', border: '1px solid #646464', borderRadius: '999px', padding: '10px 16px', cursor: 'pointer', font: '14px Segoe UI, sans-serif'});
 launcher.addEventListener('click', () => chrome.runtime.sendMessage({type: 'openPanel'}));
-document.documentElement.append(launcher);
+if (chrome.runtime.getManifest().name !== 'Trading Workspace Diagnostics') document.documentElement.append(launcher);
 function positionLauncher() {
   const anchor = document.querySelector('#prompt-textarea')?.closest('form')?.getBoundingClientRect();
   if (anchor?.height && anchor.height < 450) {

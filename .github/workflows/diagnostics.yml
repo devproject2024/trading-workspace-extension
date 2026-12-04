@@ -1,0 +1,40 @@
+name: Chrome Diagnostics
+on:
+  workflow_dispatch:
+    inputs:
+      support_origin:
+        description: Private Codex Cloud support origin
+        required: true
+permissions:
+  contents: write
+jobs:
+  chrome:
+    runs-on: ubuntu-latest
+    env:
+      SUPPORT_ORIGIN: ${{ inputs.support_origin }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package the Diagnostics extension
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$SUPPORT_ORIGIN" =~ ^https://[0-9a-f]+--[0-9]+--preview\.chatgpt\.site$ ]]; then
+            echo "Enter an exact private Codex preview origin without a trailing slash."
+            exit 1
+          fi
+          mkdir -p package/TradingWorkspace-Diagnostics
+          cp *.js *.html *.css README.md package/TradingWorkspace-Diagnostics/
+          cp -R fonts package/TradingWorkspace-Diagnostics/
+          jq --arg origin "$SUPPORT_ORIGIN" '
+            .name = "Trading Workspace Diagnostics" |
+            .description = "Run controlled live diagnostics for the Trading Workspace Windows and Chrome apps." |
+            .action.default_title = "Trading Workspace Diagnostics" |
+            .content_scripts += [{matches: [($origin + "/*")], js: ["live-content.js"], run_at: "document_idle"}]
+          ' manifest.json > package/TradingWorkspace-Diagnostics/manifest.json
+          for file in package/TradingWorkspace-Diagnostics/*.js; do node --check "$file"; done
+          cd package
+          zip -q -r TradingWorkspace-Diagnostics.zip TradingWorkspace-Diagnostics
+      - name: Publish Diagnostics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create diagnostics-v0.1.0 package/TradingWorkspace-Diagnostics.zip --target "${{ github.sha }}" --title 'Trading Workspace Chrome Diagnostics 0.1.0' --prerelease --notes 'Unpack the Diagnostics extension, load it in Chrome, and open the private live support link in the Codex conversation.'

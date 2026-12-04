@@ -11,14 +11,46 @@ async function activeTab(message) {
   return tab;
 }
 
-async function conversationRequest(message) {
-  const tab = await activeTab(message);
+async function conversationRequest(message, tab) {
+  tab ??= await activeTab(message);
   let response;
   try { response = await chrome.tabs.sendMessage(tab.id, message, {frameId: 0}); }
-  catch { throw new Error('Open ChatGPT and reload the tab after updating this extension.'); }
+  catch { throw Object.assign(new Error('Open ChatGPT and reload the tab after updating this extension.'), {code:'reader_unreachable'}); }
   if (!response) throw Object.assign(new Error('The conversation reader is unavailable. Reload the ChatGPT tab and try again.'), {code:'reader_no_response'});
   if (response.error) throw Object.assign(new Error(response.error), {code: response.code || 'reader_failed'});
   return response?.value;
+}
+
+async function liveCheck(check, windowId) {
+  if (check === 'events') {
+    const {diagnostics = []} = await chrome.storage.local.get('diagnostics');
+    return {events: diagnostics.slice(-12).map(({event, stage, code, messages, characters, images, incomplete, method}) =>
+      ({event, stage, code, messages, characters, images, incomplete, method}))};
+  }
+  if (check === 'notes') {
+    const {diagnosticKey} = await chrome.storage.local.get('diagnosticKey');
+    if (!diagnosticKey) return {code:'diagnostics_unpaired'};
+    let response;
+    try {
+      response = await fetch('http://127.0.0.1:43872/health', {
+        headers:{Authorization:'Bearer ' + diagnosticKey},
+        signal:AbortSignal.timeout(4500)
+      });
+    } catch { return {code:'diagnostics_unreachable'}; }
+    if (!response.ok) return {code:'http_' + response.status};
+    return {code:'ok', notes:(await response.json()).notes};
+  }
+  const tab = await activeTab({windowId});
+  if (!/^https:\/\/(chatgpt\.com|chat\.openai\.com)\//.test(tab.url || '')) return {code:'wrong_tab'};
+  if (check === 'scan') {
+    const scan = await conversationRequest({type:'scan'}, tab);
+    return {code:'ok', messages:scan.messages.length, ...scan.diagnostics};
+  }
+  if (check === 'visual') {
+    const result = await conversationRequest({type:'visual', title:'Diagnostic capture', batchId:'inbox', id:crypto.randomUUID()}, tab);
+    return {code:'ok', images:result.images, incomplete:result.incomplete, characters:result.rich.length};
+  }
+  return {code:'unknown_check'};
 }
 
 async function visibleTabImage(sender, visual) {
@@ -97,6 +129,13 @@ async function handle(message) {
     case 'scan': return conversationRequest(message);
     case 'extract': return conversationRequest(message);
     case 'visual': return conversationRequest(message);
+    case 'probe_visual': {
+      const tab = await activeTab(message);
+      if (!/^https:\/\/(chatgpt\.com|chat\.openai\.com)\//.test(tab.url || ''))
+        throw Object.assign(new Error('Open the ChatGPT tab first.'), {code:'wrong_tab'});
+      await visibleTabImage({tab, url:tab.url}, false);
+      return true;
+    }
     case 'archive': return captureArchive(message);
     case 'pair': {
       const batches = await localRequest('/batches', 'GET', undefined, message.key);
@@ -119,6 +158,12 @@ async function handle(message) {
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return;
+  if (message.type === 'live_check' && sender.tab?.id && sender.frameId === 0) {
+    const allowedSite = chrome.runtime.getManifest().content_scripts.find(script => script.js.includes('live-content.js'))?.matches[0];
+    if (!allowedSite || sender.url?.split(/[?#]/)[0] !== allowedSite.replace(/\/\*$/, '/support')) return;
+    liveCheck(message.check, sender.tab.windowId).then(reply, error => reply({code:error.code || 'check_failed'}));
+    return true;
+  }
   if (message.type === 'snapshot' && sender.frameId === 0 && sender.tab && /^https:\/\/(chatgpt\.com|chat\.openai\.com)\//.test(sender.url || '')) {
     visibleTabImage(sender, message.visual === true).then(value => reply({value}), error => reply({error:error.message, code:error.code}));
     return true;
