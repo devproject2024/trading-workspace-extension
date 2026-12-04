@@ -202,9 +202,12 @@ for (const [mode, label] of [['all', 'All'], ['questions', 'Prompts'], ['answers
   selection.append(action(label, () => setSelection(mode)));
 
 async function refreshMessages(keepSelection = false) {
+  messageList.setAttribute('aria-busy', 'true');
+  setStatus('Reading the active conversation…');
   const previous = messages;
   try { messages = await readMessages(); }
   catch (error) { setStatus(error.message); return; }
+  finally { messageList.removeAttribute('aria-busy'); }
   const sameConversation = previous[0]?.source === messages[0]?.source;
   const earlier = new Map(keepSelection && sameConversation ? previous.map(message => [message.key, message.check.checked]) : []);
   if (!sameConversation && messages[0]) {
@@ -227,7 +230,7 @@ async function refreshMessages(keepSelection = false) {
   }
   if (!messages.length) messageList.append(element('p', 'Open a conversation with messages, then refresh the list.', 'muted'));
   updateCount();
-  setStatus(messages.length ? 'Found ' + messages.length + ' loaded messages. Review your selection.' : 'No messages found. Reload the ChatGPT tab and refresh again.');
+  setStatus(messages.length ? 'Found ' + messages.length + ' loaded messages. Review your selection.' : 'No readable turns in the active tab. Open the conversation itself, then refresh.');
 }
 selection.append(action('Refresh chat', () => refreshMessages(true)));
 

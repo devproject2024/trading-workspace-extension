@@ -1,23 +1,44 @@
 // Runs in Chrome's isolated content-script world. The editor stays in an extension page.
+const turnSelector = '[data-turn="user"], [data-turn="assistant"], [data-turn-id], [data-testid^="conversation-turn"]';
+const roleSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"]';
+
+function roleFor(node) {
+  const role = node.getAttribute('data-message-author-role') || node.getAttribute('data-turn') ||
+    node.querySelector(roleSelector)?.getAttribute('data-message-author-role');
+  if (role === 'user' || role === 'assistant') return role;
+  const heading = node.querySelector('h5,h6,[data-message-role]')?.textContent || '';
+  return /^(you said|you:|user:)/i.test((node.getAttribute('aria-label') || heading).trim()) ||
+    node.matches('.user-message-bubble,[data-testid="user-message"]') ||
+    node.querySelector('.user-message-bubble,[data-testid="user-message"]') ? 'user' : 'assistant';
+}
+
 function readConversation() {
-  const explicit = [...document.querySelectorAll('[data-message-author-role="user"], [data-message-author-role="assistant"]')];
-  const candidates = explicit.length ? explicit : [...document.querySelectorAll('article[data-testid^="conversation-turn"], [data-testid^="conversation-turn-"]')];
+  const candidates = [...document.querySelectorAll(`${turnSelector}, ${roleSelector}`)];
+  const nodes = candidates.filter(node => !candidates.some(other => other !== node && other.contains(node)));
+  if (!nodes.length) {
+    const scope = document.querySelector('main, [role="main"]') || document;
+    const rendered = [...scope.querySelectorAll('.markdown, .user-message-bubble, [data-testid="user-message"], [data-testid="assistant-message"]')];
+    nodes.push(...rendered.filter(node => !rendered.some(other => other !== node && other.contains(node))));
+  }
   const seen = new Set();
-  return candidates.filter(node => !candidates.some(other => other !== node && other.contains(node))).flatMap((node, index) => {
-    const role = node.getAttribute('data-message-author-role') || node.querySelector('[data-message-author-role]')?.getAttribute('data-message-author-role') ||
-      (/you said/i.test(node.getAttribute('aria-label') || node.querySelector('h5,h6')?.textContent || '') ? 'user' : 'assistant');
-    const root = role === 'user' ? node.querySelector('.whitespace-pre-wrap') || node : node;
-    const key = node.getAttribute('data-message-id') || node.closest('[data-turn-id]')?.getAttribute('data-turn-id') || node.getAttribute('data-testid') || String(index);
-    if (seen.has(key)) return [];
+  return nodes.flatMap((node, index) => {
+    const role = roleFor(node);
+    const authored = node.matches(roleSelector) ? node : node.querySelector(roleSelector);
+    const root = authored || node;
+    const text = (root.innerText || root.textContent || '').trim().replace(/\s+/g, ' ');
+    if (!text && !root.querySelector('img, svg, canvas, iframe, table')) return [];
+    let key = authored?.getAttribute('data-message-id') || node.getAttribute('data-turn-id') || node.getAttribute('id') || node.getAttribute('data-testid') || String(index);
+    if (seen.has(key)) key += ':' + index;
     seen.add(key);
-    return [{key, role, content: root, text: (root.innerText || root.textContent || '').trim().replace(/\s+/g, ' ')}];
+    return [{key, role, content: root, text}];
   });
 }
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return;
   if (message.type === 'scan') {
-    reply({value: readConversation().map(({content, ...item}) => ({...item, source:location.origin + location.pathname, title:document.title}))});
+    scanWhenReady().then(reply, error => reply({error:error.message}));
+    return true;
   }
   if (message.type === 'extract') {
     const selected = new Set(message.keys);
@@ -27,6 +48,16 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return true;
   }
 });
+
+async function scanWhenReady() {
+  let messages = readConversation();
+  // ChatGPT can mount the turn list after the side panel has already opened.
+  for (let attempt = 0; !messages.length && attempt < 4; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    messages = readConversation();
+  }
+  return {value: messages.map(({content, ...item}) => ({...item, source:location.origin + location.pathname, title:document.title}))};
+}
 
 const launcher = document.createElement('button');
 launcher.textContent = '↗ Trading Notes';
