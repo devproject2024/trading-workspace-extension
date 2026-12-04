@@ -135,6 +135,10 @@ createDetails.append(element('summary', '+ New batch'), createRow);
 batchRow.append(batchLabel, action('Refresh', loadBatches));
 
 const selection = element('div', '', 'row');
+const pageMode = element('input');
+pageMode.type = 'checkbox';
+const pageLabel = element('label', '', 'row');
+pageLabel.append(pageMode, document.createTextNode('Capture full chat page'));
 const messageList = element('div', '', 'messages');
 const status = element('div', '', 'status');
 status.setAttribute('role', 'status');
@@ -145,9 +149,10 @@ for (const [value, label] of [['notes', 'Send to Notes'], ['md', 'Markdown'], ['
 const footer = element('div', '', 'row');
 const exportButton = action('Export', runExport, 'primary');
 footer.append(count, format, exportButton);
-drawer.append(header, titleLabel, pairDetails, batchRow, createDetails, selection, messageList, status, footer);
+drawer.append(header, titleLabel, pairDetails, batchRow, createDetails, pageLabel, selection, messageList, status, footer);
 
 let messages = [];
+let source = '';
 let retry = null;
 let busy = false;
 let captureMode = 'all';
@@ -178,12 +183,12 @@ batch.addEventListener('change', () => {
   chrome.storage.local.set({preferredBatch});
 });
 
-async function readMessages() { return await request('scan') || []; }
+pageMode.addEventListener('change', updateCount);
 
 function updateCount() {
   const selected = messages.filter(message => message.check?.checked).length;
-  count.textContent = selected + '/' + messages.length;
-  exportButton.disabled = busy || selected === 0;
+  count.textContent = pageMode.checked ? 'Full page' : selected + '/' + messages.length;
+  exportButton.disabled = busy || !source || (!pageMode.checked && selected === 0);
 }
 
 function setSelection(mode) {
@@ -205,13 +210,17 @@ async function refreshMessages(keepSelection = false) {
   messageList.setAttribute('aria-busy', 'true');
   setStatus('Reading the active conversation…');
   const previous = messages;
-  try { messages = await readMessages(); }
-  catch (error) { setStatus(error.message); return; }
+  const oldSource = source;
+  let scan;
+  try { scan = await request('scan'); }
+  catch (error) { source = ''; updateCount(); setStatus(error.message); return; }
   finally { messageList.removeAttribute('aria-busy'); }
-  const sameConversation = previous[0]?.source === messages[0]?.source;
+  source = scan.source;
+  messages = scan.messages;
+  const sameConversation = oldSource === source;
   const earlier = new Map(keepSelection && sameConversation ? previous.map(message => [message.key, message.check.checked]) : []);
-  if (!sameConversation && messages[0]) {
-    title.value = messages[0].title.replace(/\s*[-–]\s*ChatGPT$/, '').slice(0,200) || 'ChatGPT lesson';
+  if (!sameConversation) {
+    title.value = scan.title.replace(/\s*[-–]\s*ChatGPT$/, '').slice(0,200) || 'ChatGPT lesson';
     retry = null;
   }
   messageList.replaceChildren();
@@ -228,7 +237,7 @@ async function refreshMessages(keepSelection = false) {
     label.append(check, element('span', message.role === 'user' ? 'You' : 'ChatGPT', 'muted'), excerpt);
     messageList.append(label);
   }
-  if (!messages.length) messageList.append(element('p', 'Open a conversation with messages, then refresh the list.', 'muted'));
+  if (!messages.length) messageList.append(element('p', 'Try full chat page capture if the conversation is visible.', 'muted'));
   updateCount();
   setStatus(messages.length ? 'Found ' + messages.length + ' loaded messages. Review your selection.' : 'No readable turns in the active tab. Open the conversation itself, then refresh.');
 }
@@ -251,15 +260,16 @@ async function openDrawer() {
 
 async function runExport() {
   if (busy) return;
-  const live = new Map((await readMessages()).map(message => [message.key, message]));
-  if (messages[0]?.source !== [...live.values()][0]?.source) {
+  const scan = await request('scan');
+  const live = new Map(scan.messages.map(message => [message.key, message]));
+  if (source !== scan.source) {
     await refreshMessages();
     setStatus('Conversation changed. Review the selection before exporting.');
     return;
   }
   const checked = messages.filter(message => message.check.checked);
   const selected = checked.map(message => live.get(message.key)).filter(Boolean);
-  if (!selected.length || selected.length !== checked.length) {
+  if (!pageMode.checked && (!selected.length || selected.length !== checked.length)) {
     refreshMessages(true);
     setStatus('Messages changed. Review the selection and export again.');
     return;
@@ -267,13 +277,13 @@ async function runExport() {
   const chosenFormat = format.value;
   if (chosenFormat === 'notes' && !batch.value) { setStatus('Pair the Windows app and choose a batch.'); return; }
   const name = title.value.trim() || 'ChatGPT lesson';
-  const fingerprint = JSON.stringify([location.pathname, name, batch.value, selected.map(item => [item.key, item.text])]);
+  const fingerprint = JSON.stringify([source, pageMode.checked, name, batch.value, (pageMode.checked ? scan.messages : selected).map(item => [item.key, item.text])]);
   if (retry?.fingerprint !== fingerprint) retry = {fingerprint, id: crypto.randomUUID()};
   busy = true;
   updateCount();
   setStatus('Preparing selected messages…');
   try {
-    const note = await request('extract', {keys: selected.map(item => item.key), title:name, batchId:batch.value, id:retry.id});
+    const note = await request('extract', {source, page:pageMode.checked, keys: selected.map(item => item.key), title:name, batchId:batch.value, id:retry.id});
     if (chosenFormat === 'notes') {
       await request('send', {note});
       await chrome.storage.local.set({preferredBatch: note.batchId});

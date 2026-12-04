@@ -83,13 +83,17 @@ async function copyContent(node, parent, output, budget) {
   }
   if (node.nodeType !== Node.ELEMENT_NODE) return;
   const tag = node.localName.toLowerCase();
+  if (node.hidden || node.getAttribute('aria-hidden') === 'true' && tag !== 'svg') return;
+  if (budget.page && (['aside','nav','header','footer','input','textarea','select'].includes(tag) ||
+    node.matches('#prompt-textarea, [contenteditable="true"]') ||
+    tag === 'form' && node.querySelector('#prompt-textarea, [contenteditable="true"]'))) return;
   if (tag === 'input' || tag === 'textarea') {
+    if (['password','hidden','file'].includes(node.type)) return;
     const text = tag === 'input' && ['radio','checkbox'].includes(node.type) ?
       (node.checked ? '☑ ' : '☐ ') : node.value;
     if (text) parent.append(output.createTextNode(text + ' '));
     return;
   }
-  if (node.hidden || node.getAttribute('aria-hidden') === 'true' && tag !== 'svg') return;
   if (tag === 'button' && node.closest('form, [role="group"], [role="radiogroup"]')) {
     const label = node.innerText.trim();
     if (label) parent.append(output.createTextNode('[' + label + '] '));
@@ -166,12 +170,12 @@ async function copyContent(node, parent, output, budget) {
 
 async function exportNote(messages, title, batchId, id) {
   const doc = document.implementation.createDocument(null, 'notes');
-  const budget = {remaining: 5_000_000};
+  const budget = {remaining: 5_000_000, page: messages[0]?.role === 'page'};
   for (const message of messages) {
     const article = doc.createElement('article');
     article.setAttribute('data-role', message.role);
     const label = doc.createElement('h2');
-    label.textContent = message.role === 'user' ? 'You' : 'ChatGPT';
+    label.textContent = message.role === 'page' ? 'Chat page' : message.role === 'user' ? 'You' : 'ChatGPT';
     article.append(label);
     await copyContent(message.content, article, doc, budget);
     doc.documentElement.append(article);

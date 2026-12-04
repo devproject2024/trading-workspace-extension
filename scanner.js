@@ -1,9 +1,10 @@
 // Runs in Chrome's isolated content-script world. The editor stays in an extension page.
-const turnSelector = '[data-turn="user"], [data-turn="assistant"], [data-turn-id], [data-testid^="conversation-turn"]';
+const turnSelector = '[data-turn="user"], [data-turn="assistant"], section[data-turn-id], article[data-turn-id], [data-testid^="conversation-turn"]';
 const roleSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"]';
+const renderedSelector = '.markdown, .user-message-bubble, [data-testid="user-message"], [data-testid="assistant-message"]';
 
 function roleFor(node) {
-  const role = node.getAttribute('data-message-author-role') || node.getAttribute('data-turn') ||
+  const role = node.getAttribute('data-message-author-role') || node.getAttribute('data-turn') || node.getAttribute('data-author-role') ||
     node.querySelector(roleSelector)?.getAttribute('data-message-author-role');
   if (role === 'user' || role === 'assistant') return role;
   const heading = node.querySelector('h5,h6,[data-message-role]')?.textContent || '';
@@ -13,18 +14,19 @@ function roleFor(node) {
 }
 
 function readConversation() {
-  const candidates = [...document.querySelectorAll(`${turnSelector}, ${roleSelector}`)];
-  const nodes = candidates.filter(node => !candidates.some(other => other !== node && other.contains(node)));
-  if (!nodes.length) {
-    const scope = document.querySelector('main, [role="main"]') || document;
-    const rendered = [...scope.querySelectorAll('.markdown, .user-message-bubble, [data-testid="user-message"], [data-testid="assistant-message"]')];
-    nodes.push(...rendered.filter(node => !rendered.some(other => other !== node && other.contains(node))));
-  }
+  const scope = document.querySelector('main, [role="main"]') || document;
+  const selector = `${turnSelector}, ${roleSelector}, [data-message-id], ${renderedSelector}`;
+  const nodes = [...new Set([...scope.querySelectorAll(selector)].map(node => {
+    const turn = node.closest(turnSelector);
+    if (turn && turn.querySelectorAll(roleSelector).length <= 1) return turn;
+    return node.closest(roleSelector) || node.closest('[data-message-id]') || node;
+  }))].filter(node => !node.closest('[hidden], [aria-hidden="true"], aside, nav, #prompt-textarea') &&
+    !(node.matches(turnSelector) && node.querySelectorAll(roleSelector).length > 1));
   const seen = new Set();
   return nodes.flatMap((node, index) => {
     const role = roleFor(node);
     const authored = node.matches(roleSelector) ? node : node.querySelector(roleSelector);
-    const root = authored || node;
+    const root = node;
     const text = (root.innerText || root.textContent || '').trim().replace(/\s+/g, ' ');
     if (!text && !root.querySelector('img, svg, canvas, iframe, table')) return [];
     let key = authored?.getAttribute('data-message-id') || node.getAttribute('data-turn-id') || node.getAttribute('id') || node.getAttribute('data-testid') || String(index);
@@ -41,6 +43,16 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return true;
   }
   if (message.type === 'extract') {
+    if (message.source !== location.origin + location.pathname) {
+      reply({error:'The active tab changed. Refresh the chat before exporting.'});
+      return;
+    }
+    if (message.page) {
+      const content = document.querySelector('main, [role="main"]') || document.body;
+      exportNote([{role:'page', content}], message.title, message.batchId, message.id)
+        .then(value => reply({value}), error => reply({error:error.message}));
+      return true;
+    }
     const selected = new Set(message.keys);
     const messages = readConversation().filter(item => selected.has(item.key));
     if (messages.length !== selected.size) { reply({error: 'Conversation changed. Refresh and review the selected messages.'}); return; }
@@ -56,7 +68,7 @@ async function scanWhenReady() {
     await new Promise(resolve => setTimeout(resolve, 250));
     messages = readConversation();
   }
-  return {value: messages.map(({content, ...item}) => ({...item, source:location.origin + location.pathname, title:document.title}))};
+  return {value: {source:location.origin + location.pathname, title:document.title, messages:messages.map(({content, ...item}) => item)}};
 }
 
 const launcher = document.createElement('button');
