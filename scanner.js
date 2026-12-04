@@ -3,6 +3,28 @@ const turnSelector = '[data-turn="user"], [data-turn="assistant"], section[data-
 const roleSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"]';
 const renderedSelector = '.markdown, .user-message-bubble, [data-testid="user-message"], [data-testid="assistant-message"]';
 const messageSelector = `${turnSelector}, ${roleSelector}, [data-message-id], ${renderedSelector}`;
+const activeThreadSelector = '[data-app-shell-active-page="true"][data-rail-home-surface="chatgpt-thread"]';
+
+function activeThread() {
+  const shell = [...document.querySelectorAll(activeThreadSelector)]
+    .find(node => !node.closest('[hidden], [aria-hidden="true"], [inert]'));
+  if (!shell) return null;
+  const surface = shell.querySelector('[data-app-shell-page-surface="true"]') || shell;
+  return surface.querySelector('main, [role="main"]') || surface;
+}
+
+function readableThreadScopes() {
+  const root = activeThread() || document;
+  const scopes = [root];
+  for (const scope of scopes) {
+    for (const frame of scope.querySelectorAll('iframe')) {
+      if (frame.closest('[hidden], [aria-hidden="true"], [inert], aside, nav')) continue;
+      const frameDocument = frame.contentDocument;
+      if (frameDocument?.body) scopes.push(frameDocument);
+    }
+  }
+  return scopes;
+}
 
 function roleFor(node) {
   const role = node.getAttribute('data-message-author-role') || node.getAttribute('data-turn') || node.getAttribute('data-author-role') ||
@@ -15,8 +37,7 @@ function roleFor(node) {
 }
 
 function readConversation() {
-  // The shell can mount an empty main landmark before or alongside the thread.
-  const nodes = [...new Set([...document.querySelectorAll(messageSelector)].map(node => {
+  const nodes = [...new Set(readableThreadScopes().flatMap(scope => [...scope.querySelectorAll(messageSelector)]).map(node => {
     const turn = node.closest(turnSelector);
     if (turn && turn.querySelectorAll(roleSelector).length <= 1) return turn;
     return node.closest(roleSelector) || node.closest('[data-message-id]') || node;
@@ -53,9 +74,17 @@ function captureSelection(message) {
 }
 
 function conversationScroller() {
-  const anchor = document.querySelector(turnSelector + ', ' + roleSelector + ', ' + renderedSelector);
-  for (let node = anchor?.parentElement; node; node = node.parentElement) {
-    if (node.scrollHeight > node.clientHeight + 4 && /auto|scroll|overlay/.test(getComputedStyle(node).overflowY)) return node;
+  const thread = activeThread();
+  const anchor = readableThreadScopes().map(scope => scope.querySelector(messageSelector)).find(Boolean);
+  const isScroller = node => node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 4 &&
+    /auto|scroll|overlay/.test(node.ownerDocument.defaultView.getComputedStyle(node).overflowY);
+  for (let node = anchor?.parentElement || thread; node; node = node.parentElement) {
+    if (isScroller(node)) return node;
+  }
+  if (anchor && anchor.ownerDocument !== document) return anchor.ownerDocument.scrollingElement;
+  if (thread && !anchor) {
+    const nested = [...thread.querySelectorAll('div, section')].find(node => !node.closest('aside, nav, form') && isScroller(node));
+    if (nested) return nested;
   }
   return document.scrollingElement;
 }
@@ -102,8 +131,9 @@ async function captureConversation(message) {
       }
     } else await remember();
     if (turns.size) return finishNote(doc, message.title, message.batchId, message.id);
+    const thread = activeThread();
     const main = document.querySelector('main, [role="main"]');
-    const content = main && (main.textContent.trim() || main.querySelector('img, svg, canvas, iframe')) ? main : document.body;
+    const content = thread || (main && (main.textContent.trim() || main.querySelector('img, svg, canvas, iframe')) ? main : document.body);
     return exportNote([{role:'page', content}], message.title, message.batchId, message.id);
   };
   try {
@@ -157,6 +187,8 @@ async function scanWhenReady() {
     ready: document.readyState,
     visible: document.visibilityState,
     landmarks: landmarks.length,
+    activeThread: Boolean(activeThread()),
+    readableFrames: readableThreadScopes().length - 1,
     candidatesInLandmarks: [...document.querySelectorAll(messageSelector)].filter(node => node.closest('main, [role="main"]')).length,
     turnMarkers: document.querySelectorAll(turnSelector).length,
     roleMarkers: document.querySelectorAll(roleSelector).length,
