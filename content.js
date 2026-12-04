@@ -222,7 +222,7 @@ async function refreshMessages(keepSelection = false) {
   finally { messageList.removeAttribute('aria-busy'); }
   source = scan.source;
   messages = scan.messages;
-  recordDiagnostic('scan_complete', {messages: messages.length});
+  recordDiagnostic('scan_complete', {messages: messages.length, ...scan.diagnostics});
   const sameConversation = oldSource === source;
   const earlier = new Map(keepSelection && sameConversation ? previous.map(message => [message.key, message.check.checked]) : []);
   if (!sameConversation) {
@@ -250,6 +250,7 @@ async function refreshMessages(keepSelection = false) {
 selection.append(action('Refresh chat', () => refreshMessages(true)));
 selection.append(action('Download full page HTML', () => runExport(true)));
 selection.append(action('Send entire chat to Notes', () => runExport(true, 'notes')));
+selection.append(action('Capture highlighted text', () => runExport(false, 'notes', true)));
 selection.append(action('Download log', downloadLog));
 
 let pendingLog = Promise.resolve();
@@ -325,14 +326,14 @@ function downloadHtml(note) {
   recordDiagnostic('html_downloaded');
 }
 
-async function runExport(forcePage = false, pageFormat = 'html') {
+async function runExport(forcePage = false, pageFormat = 'html', captureSelection = false) {
   if (busy) return;
-  if (forcePage && !source) {
+  if ((forcePage || captureSelection) && !source) {
     await refreshMessages();
     if (!source) return;
   }
   const capturePage = forcePage || pageMode.checked;
-  const scan = capturePage ? {source, messages: []} : await request('scan');
+  const scan = capturePage || captureSelection ? {source, messages: []} : await request('scan');
   const live = new Map(scan.messages.map(message => [message.key, message]));
   if (source !== scan.source) {
     await refreshMessages();
@@ -341,23 +342,23 @@ async function runExport(forcePage = false, pageFormat = 'html') {
   }
   const checked = messages.filter(message => message.check.checked);
   const selected = checked.map(message => live.get(message.key)).filter(Boolean);
-  if (!capturePage && (!selected.length || selected.length !== checked.length)) {
+  if (!capturePage && !captureSelection && (!selected.length || selected.length !== checked.length)) {
     refreshMessages(true);
     setStatus('Messages changed. Review the selection and export again.');
     return;
   }
-  const chosenFormat = forcePage ? pageFormat : format.value;
+  const chosenFormat = forcePage || captureSelection ? pageFormat : format.value;
   const name = title.value.trim() || 'ChatGPT lesson';
-  const fingerprint = JSON.stringify([source, capturePage, name, batch.value, selected.map(item => [item.key, item.text])]);
+  const fingerprint = JSON.stringify([source, capturePage, captureSelection, name, batch.value, selected.map(item => [item.key, item.text])]);
   if (retry?.fingerprint !== fingerprint) retry = {fingerprint, id: crypto.randomUUID()};
   busy = true;
   updateCount();
-  setStatus(capturePage ? 'Preparing full chat page…' : 'Preparing selected messages…');
-  recordDiagnostic('export_started', {mode: capturePage ? 'page' : 'messages', format: chosenFormat, selected: selected.length});
+  setStatus(captureSelection ? 'Preparing highlighted text…' : capturePage ? 'Preparing full chat page…' : 'Preparing selected messages…');
+  recordDiagnostic('export_started', {mode: captureSelection ? 'highlight' : capturePage ? 'page' : 'messages', format: chosenFormat, selected: selected.length});
   let stage = 'capture';
   let note;
   try {
-    note = await request('extract', {source, page:capturePage, keys: selected.map(item => item.key), title:name, batchId:batch.value, id:retry.id});
+    note = await request('extract', {source, page:capturePage, selection:captureSelection, keys: selected.map(item => item.key), title:name, batchId:batch.value, id:retry.id});
     recordDiagnostic('capture_complete', {characters: note.rich.length});
     stage = chosenFormat;
     if (chosenFormat === 'notes') {
@@ -386,7 +387,7 @@ async function runExport(forcePage = false, pageFormat = 'html') {
     }
   } catch (error) {
     recordDiagnostic('export_failed', {stage, code: error.code || 'unclassified'});
-    if (capturePage && stage === 'notes' && note) {
+    if ((capturePage || captureSelection) && stage === 'notes' && note) {
       downloadHtml(note);
       setStatus(error.message + ' The capture was downloaded as HTML.');
     } else setStatus(error.message);

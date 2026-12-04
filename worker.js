@@ -11,7 +11,7 @@ async function conversationRequest(message) {
   try { response = await chrome.tabs.sendMessage(tab.id, message, {frameId: 0}); }
   catch { throw new Error('Open ChatGPT and reload the tab after updating this extension.'); }
   if (!response) throw Object.assign(new Error('The conversation reader is unavailable. Reload the ChatGPT tab and try again.'), {code:'reader_no_response'});
-  if (response?.error) throw new Error(response.error);
+  if (response.error) throw Object.assign(new Error(response.error), {code: response.code || 'reader_failed'});
   return response?.value;
 }
 

@@ -2,6 +2,7 @@
 const turnSelector = '[data-turn="user"], [data-turn="assistant"], section[data-turn-id], article[data-turn-id], [data-testid^="conversation-turn"]';
 const roleSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"]';
 const renderedSelector = '.markdown, .user-message-bubble, [data-testid="user-message"], [data-testid="assistant-message"]';
+const messageSelector = `${turnSelector}, ${roleSelector}, [data-message-id], ${renderedSelector}`;
 
 function roleFor(node) {
   const role = node.getAttribute('data-message-author-role') || node.getAttribute('data-turn') || node.getAttribute('data-author-role') ||
@@ -14,9 +15,8 @@ function roleFor(node) {
 }
 
 function readConversation() {
-  const scope = document.querySelector('main, [role="main"]') || document;
-  const selector = `${turnSelector}, ${roleSelector}, [data-message-id], ${renderedSelector}`;
-  const nodes = [...new Set([...scope.querySelectorAll(selector)].map(node => {
+  // The shell can mount an empty main landmark before or alongside the thread.
+  const nodes = [...new Set([...document.querySelectorAll(messageSelector)].map(node => {
     const turn = node.closest(turnSelector);
     if (turn && turn.querySelectorAll(roleSelector).length <= 1) return turn;
     return node.closest(roleSelector) || node.closest('[data-message-id]') || node;
@@ -34,6 +34,22 @@ function readConversation() {
     seen.add(key);
     return [{key, role, content: root, text}];
   });
+}
+
+function captureSelection(message) {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) {
+    throw Object.assign(new Error('Highlight the text in the ChatGPT tab, then click Capture highlighted text again.'), {code:'no_selection'});
+  }
+  const range = selection.getRangeAt(0);
+  const ancestor = range.commonAncestorContainer;
+  const container = ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement;
+  if (container?.closest('input, textarea, [contenteditable="true"]')) {
+    throw Object.assign(new Error('Highlight a posted message instead of text in the composer.'), {code:'composer_selection'});
+  }
+  const content = document.createElement('div');
+  content.append(range.cloneContents());
+  return exportNote([{role:'page', content}], message.title, message.batchId, message.id);
 }
 
 function conversationScroller() {
@@ -115,9 +131,9 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       reply({error:'The active tab changed. Refresh the chat before exporting.'});
       return;
     }
-    if (message.page) {
-      captureConversation(message)
-        .then(value => reply({value}), error => reply({error:error.message}));
+    if (message.page || message.selection) {
+      Promise.resolve().then(() => message.selection ? captureSelection(message) : captureConversation(message))
+        .then(value => reply({value}), error => reply({error:error.message, code:error.code}));
       return true;
     }
     const selected = new Set(message.keys);
@@ -135,7 +151,20 @@ async function scanWhenReady() {
     await new Promise(resolve => setTimeout(resolve, 250));
     messages = readConversation();
   }
-  return {value: {source:location.origin + location.pathname, title:document.title, messages:messages.map(({content, ...item}) => item)}};
+  const landmarks = [...document.querySelectorAll('main, [role="main"]')];
+  const diagnostics = {
+    route: /^\/(?:g\/[^/]+\/)?c\//.test(location.pathname) ? 'conversation' : location.pathname.startsWith('/share/') ? 'shared' : 'other',
+    ready: document.readyState,
+    visible: document.visibilityState,
+    landmarks: landmarks.length,
+    candidatesInLandmarks: [...document.querySelectorAll(messageSelector)].filter(node => node.closest('main, [role="main"]')).length,
+    turnMarkers: document.querySelectorAll(turnSelector).length,
+    roleMarkers: document.querySelectorAll(roleSelector).length,
+    renderedBlocks: document.querySelectorAll(renderedSelector).length,
+    frames: document.querySelectorAll('iframe').length,
+    composer: Boolean(document.querySelector('#prompt-textarea'))
+  };
+  return {value: {source:location.origin + location.pathname, title:document.title, diagnostics, messages:messages.map(({content, ...item}) => item)}};
 }
 
 const launcher = document.createElement('button');
