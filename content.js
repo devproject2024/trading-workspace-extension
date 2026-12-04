@@ -161,6 +161,7 @@ async function request(type, values = {}) {
 }
 
 function showBatches(items, preferred = batch.value || preferredBatch) {
+  batch.title = '';
   batch.replaceChildren();
   for (const item of items) batch.add(new Option(item.name, item.id));
   if (items.some(item => item.id === preferred)) batch.value = preferred;
@@ -170,7 +171,7 @@ async function loadBatches() {
   try { showBatches(await request('batches')); }
   catch (error) {
     batch.replaceChildren(new Option('Connect Windows to choose a batch', ''));
-    if (!drawer.hidden) setStatus(error.message);
+    batch.title = error.message;
   }
 }
 batch.addEventListener('change', () => {
@@ -267,13 +268,13 @@ async function runExport() {
   const chosenFormat = format.value;
   if (chosenFormat === 'notes' && !batch.value) { setStatus('Pair the Windows app and choose a batch.'); return; }
   const name = title.value.trim() || 'ChatGPT lesson';
-  const fingerprint = JSON.stringify([location.pathname, name, batch.value, selected.map(item => [item.key, item.text])]);
+  const fingerprint = JSON.stringify([selected[0].source, name, batch.value, selected.map(item => [item.key, item.text])]);
   if (retry?.fingerprint !== fingerprint) retry = {fingerprint, id: crypto.randomUUID()};
   busy = true;
   updateCount();
   setStatus('Preparing selected messages…');
   try {
-    const note = await request('extract', {keys: selected.map(item => item.key), title:name, batchId:batch.value, id:retry.id});
+    const note = await request('extract', {keys: selected.map(item => item.key), source:selected[0].source, title:name, batchId:batch.value, id:retry.id});
     if (chosenFormat === 'notes') {
       await request('send', {note});
       await chrome.storage.local.set({preferredBatch: note.batchId});

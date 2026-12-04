@@ -1,5 +1,6 @@
 // Runs in Chrome's isolated content-script world. The editor stays in an extension page.
 const turnSelector = '[data-turn="user"], [data-turn="assistant"], [data-turn-id], [data-testid^="conversation-turn"]';
+const fallbackSelector = '.markdown, .user-message-bubble, [data-testid="user-message"], [data-testid="assistant-message"]';
 const roleSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"]';
 
 function roleFor(node) {
@@ -13,21 +14,21 @@ function roleFor(node) {
 }
 
 function readConversation() {
-  const candidates = [...document.querySelectorAll(`${turnSelector}, ${roleSelector}`)];
-  const nodes = candidates.filter(node => !candidates.some(other => other !== node && other.contains(node)));
-  if (!nodes.length) {
-    const scope = document.querySelector('main, [role="main"]') || document;
-    const rendered = [...scope.querySelectorAll('.markdown, .user-message-bubble, [data-testid="user-message"], [data-testid="assistant-message"]')];
-    nodes.push(...rendered.filter(node => !rendered.some(other => other !== node && other.contains(node))));
-  }
+  const scope = document.querySelector('main, [role="main"]') || document;
+  const nodes = [...scope.querySelectorAll(`${turnSelector}, ${roleSelector}, ${fallbackSelector}`)].filter(node => {
+    if (node.matches(roleSelector)) return !node.parentElement?.closest(roleSelector);
+    if (node.closest(roleSelector) || node.querySelector(roleSelector)) return false;
+    if (node.matches(turnSelector)) return !node.querySelector(turnSelector);
+    return !node.parentElement?.closest(`${turnSelector}, ${fallbackSelector}`);
+  });
   const seen = new Set();
   return nodes.flatMap((node, index) => {
     const role = roleFor(node);
-    const authored = node.matches(roleSelector) ? node : node.querySelector(roleSelector);
-    const root = authored || node;
+    const authored = node.matches(roleSelector) ? node : null;
+    const root = node;
     const text = (root.innerText || root.textContent || '').trim().replace(/\s+/g, ' ');
     if (!text && !root.querySelector('img, svg, canvas, iframe, table')) return [];
-    let key = authored?.getAttribute('data-message-id') || node.getAttribute('data-turn-id') || node.getAttribute('id') || node.getAttribute('data-testid') || String(index);
+    let key = authored?.getAttribute('data-message-id') || node.closest(turnSelector)?.getAttribute('data-turn-id') || node.getAttribute('id') || node.getAttribute('data-testid') || String(index);
     if (seen.has(key)) key += ':' + index;
     seen.add(key);
     return [{key, role, content: root, text}];
@@ -41,6 +42,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return true;
   }
   if (message.type === 'extract') {
+    if (message.source !== location.origin + location.pathname) {
+      reply({error: 'Conversation changed. Refresh and review the selected messages.'});
+      return;
+    }
     const selected = new Set(message.keys);
     const messages = readConversation().filter(item => selected.has(item.key));
     if (messages.length !== selected.size) { reply({error: 'Conversation changed. Refresh and review the selected messages.'}); return; }
