@@ -189,10 +189,11 @@ batch.addEventListener('change', () => {
 });
 
 pageMode.addEventListener('change', updateCount);
+format.addEventListener('change', updateCount);
 
 function updateCount() {
   const selected = messages.filter(message => message.check?.checked).length;
-  count.textContent = pageMode.checked ? 'Full page' : selected + '/' + messages.length;
+  count.textContent = pageMode.checked ? (format.value === 'notes' ? 'Visual capture' : 'Full page') : selected + '/' + messages.length;
   exportButton.disabled = busy || (!pageMode.checked && (!source || selected === 0));
 }
 
@@ -245,14 +246,13 @@ async function refreshMessages(keepSelection = false) {
   }
   if (!messages.length) messageList.append(element('p', 'Turn markers unavailable. Visual capture uses the page as it appears on screen.', 'muted'));
   updateCount();
-  setStatus(messages.length ? 'Found ' + messages.length + ' loaded messages. Review your selection.' : 'No individual turns detected. Capture page as shown can still save the rendered chat.');
+  setStatus(messages.length ? 'Found ' + messages.length + ' loaded messages. Review your selection.' : 'No individual turns detected. Send entire chat to Notes uses the rendered page.');
 }
-selection.append(action('Capture page as shown', () => runExport(true, 'notes', false, false, true)));
+selection.append(action('Send entire chat to Notes', () => runExport({fullPage:true, destination:'notes'}), 'primary'));
 selection.append(action('Refresh chat', () => refreshMessages(true)));
-selection.append(action('Download full page HTML', () => runExport(true)));
-selection.append(action('Send entire chat to Notes', () => runExport(true, 'notes')));
-selection.append(action('Capture with Chrome', () => runExport(true, format.value, false, true)));
-selection.append(action('Capture highlighted text', () => runExport(false, 'notes', true)));
+selection.append(action('Download full page HTML', () => runExport({fullPage:true, destination:'html'})));
+selection.append(action('Export page as text', () => runExport({fullPage:true, text:true})));
+selection.append(action('Capture highlighted text', () => runExport({destination:'notes', captureSelection:true})));
 selection.append(action('Download log', downloadLog));
 
 let pendingLog = Promise.resolve();
@@ -329,14 +329,16 @@ function downloadHtml(note) {
   recordDiagnostic('html_downloaded');
 }
 
-async function runExport(forcePage = false, pageFormat = 'html', captureSelection = false, forceArchive = false, visual = false) {
+async function runExport({fullPage = false, destination, captureSelection = false, text = false} = {}) {
   if (busy) return;
   if (captureSelection && !source) {
     await refreshMessages();
     if (!source) return;
   }
-  const capturePage = forcePage || pageMode.checked;
-  const useArchive = !visual && !captureSelection && capturePage && (forceArchive || !messages.length || !source);
+  const capturePage = !captureSelection && (fullPage || pageMode.checked);
+  const chosenFormat = destination || format.value;
+  const visual = capturePage && chosenFormat === 'notes' && !text;
+  const useArchive = !visual && capturePage && (text || !messages.length || !source);
   const scan = capturePage || captureSelection ? {source, messages: []} : await request('scan');
   const live = new Map(scan.messages.map(message => [message.key, message]));
   if (source !== scan.source) {
@@ -351,7 +353,6 @@ async function runExport(forcePage = false, pageFormat = 'html', captureSelectio
     setStatus('Messages changed. Review the selection and export again.');
     return;
   }
-  const chosenFormat = forcePage || captureSelection ? pageFormat : format.value;
   const name = title.value.trim() || 'ChatGPT lesson';
   const fingerprint = JSON.stringify([source, capturePage, captureSelection, useArchive, visual, name, batch.value, selected.map(item => [item.key, item.text])]);
   if (retry?.fingerprint !== fingerprint) retry = {fingerprint, id: crypto.randomUUID()};
@@ -381,7 +382,8 @@ async function runExport(forcePage = false, pageFormat = 'html', captureSelectio
       recordDiagnostic('notes_saved');
       await chrome.storage.local.set({preferredBatch: note.batchId});
       retry = null;
-      setStatus((note.incomplete ? 'Partial visual capture saved to ' : 'Saved to ') + (batch.selectedOptions[0]?.textContent || 'Notes') + '.');
+      const outcome = note.incomplete ? 'Partial visual capture saved to ' : visual ? 'Visual capture saved to ' : 'Saved to ';
+      setStatus(outcome + (batch.selectedOptions[0]?.textContent || 'Notes') + '.');
     } else if (chosenFormat === 'html') {
       downloadHtml(note);
       setStatus('HTML downloaded.');

@@ -51,14 +51,23 @@ async function captureArchive(message) {
   }
   const url = source.origin + source.pathname;
   if (message.source && message.source !== url) throw new Error('The active chat changed. Refresh before capturing.');
-  let snapshot;
-  try { snapshot = await chrome.pageCapture.saveAsMHTML({tabId: tab.id}); }
-  catch { throw Object.assign(new Error('Chrome could not snapshot this tab. Reload the ChatGPT conversation and try again.'), {code:'archive_capture_failed'}); }
-  if (!snapshot || snapshot.size > 24_000_000) {
-    throw Object.assign(new Error('The Chrome snapshot is empty or too large. Capture a selection or fewer messages.'), {code:'archive_size'});
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if ((await chrome.tabs.get(tab.id)).url !== tab.url) throw new Error('The active chat changed during the snapshot.');
+    let snapshot;
+    try { snapshot = await chrome.pageCapture.saveAsMHTML({tabId: tab.id}); }
+    catch { throw Object.assign(new Error('Chrome could not snapshot this tab. Reload the ChatGPT conversation and try again.'), {code:'archive_capture_failed'}); }
+    if (!snapshot || snapshot.size > 24_000_000) {
+      throw Object.assign(new Error('The Chrome snapshot is empty or too large. Capture a selection or fewer messages.'), {code:'archive_size'});
+    }
+    try {
+      const archive = await snapshot.text();
+      if ((await chrome.tabs.get(tab.id)).url !== tab.url) throw new Error('The active chat changed during the snapshot.');
+      return {archive, source: url};
+    } catch (error) {
+      if (error.name !== 'NotFoundError' && error.name !== 'NotReadableError') throw error;
+    }
   }
-  if ((await chrome.tabs.get(tab.id)).url !== tab.url) throw new Error('The active chat changed during the snapshot.');
-  return {archive: await snapshot.text(), source: url, title: tab.title};
+  throw Object.assign(new Error('Chrome’s temporary snapshot could not be read. Try again or use Send entire chat to Notes.'), {code:'archive_read_failed'});
 }
 
 async function localRequest(path, method = 'GET', body, suppliedKey) {
