@@ -12,6 +12,8 @@ Use **Send entire chat to Notes** to collect the conversation as you would by sc
 
 If the message list is empty, highlight posted text in the ChatGPT tab and choose **Capture highlighted text** to send that excerpt to Notes. When Notes is unavailable the excerpt downloads as HTML.
 
+**Capture with Chrome** uses Chrome’s page snapshot, including embedded HTML frames included in the snapshot. Choose **HTML file** for an offline document or **Send to Notes** to save the result locally. Full-page actions also use this capture when the message picker finds zero turns. Snapshots contain the content Chrome has loaded and preserve supported widgets as static content.
+
 If an export fails, reproduce the issue and choose **Download log**. The log contains recent operation timestamps, error codes, and structural counts such as message markers and frames. It excludes chat content, note titles, URLs, and pairing keys.
 
 SVGs and canvases become image snapshots. SVG code also gets a preview when valid. Quiz labels, choices, tables and code remain readable. Inaccessible embeds can receive a visible snapshot when on screen and Chrome's activeTab permission is granted through the toolbar icon. Some protected content can only be opened in the source chat. Imports preserve static content, while the source link retains access to original interactions.

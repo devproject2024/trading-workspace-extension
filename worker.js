@@ -2,17 +2,40 @@ const bridge = 'http://127.0.0.1:43871';
 
 chrome.sidePanel.setPanelBehavior({openPanelOnActionClick: true});
 
-async function conversationRequest(message) {
+async function activeTab(message) {
   const window = Number.isInteger(message.windowId) && message.windowId >= 0 ?
     {windowId: message.windowId} : {lastFocusedWindow: true};
   const [tab] = await chrome.tabs.query({active: true, ...window});
   if (!tab?.id) throw new Error('Open a ChatGPT conversation in the active tab.');
+  return tab;
+}
+
+async function conversationRequest(message) {
+  const tab = await activeTab(message);
   let response;
   try { response = await chrome.tabs.sendMessage(tab.id, message, {frameId: 0}); }
   catch { throw new Error('Open ChatGPT and reload the tab after updating this extension.'); }
   if (!response) throw Object.assign(new Error('The conversation reader is unavailable. Reload the ChatGPT tab and try again.'), {code:'reader_no_response'});
   if (response.error) throw Object.assign(new Error(response.error), {code: response.code || 'reader_failed'});
   return response?.value;
+}
+
+async function captureArchive(message) {
+  const tab = await activeTab(message);
+  const source = new URL(tab.url || 'about:blank');
+  if (source.protocol !== 'https:' || !['chatgpt.com', 'chat.openai.com'].includes(source.hostname)) {
+    throw Object.assign(new Error('Switch to the ChatGPT conversation tab before capturing.'), {code:'archive_wrong_tab'});
+  }
+  const url = source.origin + source.pathname;
+  if (message.source && message.source !== url) throw new Error('The active chat changed. Refresh before capturing.');
+  let snapshot;
+  try { snapshot = await chrome.pageCapture.saveAsMHTML({tabId: tab.id}); }
+  catch { throw Object.assign(new Error('Chrome could not snapshot this tab. Reload the ChatGPT conversation and try again.'), {code:'archive_capture_failed'}); }
+  if (!snapshot || snapshot.size > 24_000_000) {
+    throw Object.assign(new Error('The Chrome snapshot is empty or too large. Capture a selection or fewer messages.'), {code:'archive_size'});
+  }
+  if ((await chrome.tabs.get(tab.id)).url !== tab.url) throw new Error('The active chat changed during the snapshot.');
+  return {archive: await snapshot.text(), source: url, title: tab.title};
 }
 
 async function localRequest(path, method = 'GET', body, suppliedKey) {
@@ -41,6 +64,7 @@ async function handle(message) {
   switch (message.type) {
     case 'scan': return conversationRequest(message);
     case 'extract': return conversationRequest(message);
+    case 'archive': return captureArchive(message);
     case 'pair': {
       const batches = await localRequest('/batches', 'GET', undefined, message.key);
       await chrome.storage.local.set({pairingKey: message.key});

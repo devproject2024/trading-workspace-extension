@@ -17,8 +17,8 @@ async function imageData(source) {
       const copy = source.cloneNode(true);
       const originals = [source, ...source.querySelectorAll('*')];
       const copies = [copy, ...copy.querySelectorAll('*')];
-      for (let index = 0; index < originals.length; index++) {
-        const computed = getComputedStyle(originals[index]);
+      for (let index = 0; source.isConnected && index < originals.length; index++) {
+        const computed = source.ownerDocument.defaultView.getComputedStyle(originals[index]);
         for (const property of ['fill', 'stroke', 'stroke-width', 'font-size', 'font-family', 'font-weight', 'opacity', 'color', 'text-anchor']) {
           const value = computed.getPropertyValue(property);
           if (value && !/url\s*\(/i.test(value)) copies[index].setAttribute(property, value);
@@ -37,9 +37,12 @@ async function imageData(source) {
       }
       const rect = source.getBoundingClientRect();
       const box = source.viewBox?.baseVal;
-      if (rect.width <= 32 && rect.height <= 32 && (!box || box.width <= 32)) return '';
-      copy.setAttribute('width', String(Math.round(rect.width || box?.width || 300)));
-      copy.setAttribute('height', String(Math.round(rect.height || box?.height || 150)));
+      const svgWidth = rect.width || box?.width || Number(source.getAttribute('width')) || 300;
+      const svgHeight = rect.height || box?.height || Number(source.getAttribute('height')) || 150;
+      if (svgWidth <= 32 && svgHeight <= 32) return '';
+      const scale = Math.min(1, 1100 / Math.max(svgWidth, svgHeight));
+      copy.setAttribute('width', String(Math.round(svgWidth * scale)));
+      copy.setAttribute('height', String(Math.round(svgHeight * scale)));
       temporaryUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(copy));
       drawable = new Image();
       drawable.src = temporaryUrl;
@@ -77,6 +80,10 @@ async function visibleSnapshot(node) {
 }
 
 async function copyContent(node, parent, output, budget, depth = 0) {
+  if (node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
+    for (const child of node.childNodes) await copyContent(child, parent, output, budget, depth);
+    return;
+  }
   if (node.nodeType === Node.TEXT_NODE) {
     parent.append(output.createTextNode(node.nodeValue.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')));
     return;
@@ -84,7 +91,12 @@ async function copyContent(node, parent, output, budget, depth = 0) {
   if (node.nodeType !== Node.ELEMENT_NODE) return;
   const tag = node.localName.toLowerCase();
   if (node.hidden || node.getAttribute('aria-hidden') === 'true' && tag !== 'svg') return;
-  if (budget.page && (['aside','nav','header','footer','input','textarea','select'].includes(tag) ||
+  if (budget.archive && tag === 'template' && node.hasAttribute('shadowrootmode')) {
+    await copyContent(node.content, parent, output, budget, depth);
+    return;
+  }
+  const choice = tag === 'input' && ['checkbox','radio'].includes(node.type);
+  if (budget.page && (['aside','nav','header','footer','input','textarea','select'].includes(tag) && !choice ||
     node.matches('#prompt-textarea, [contenteditable="true"]') ||
     tag === 'form' && node.querySelector('#prompt-textarea, [contenteditable="true"]'))) return;
   if (tag === 'input' || tag === 'textarea') {
@@ -106,9 +118,10 @@ async function copyContent(node, parent, output, budget, depth = 0) {
   }
   if (ignored.has(tag)) return;
   if (tag === 'svg' || tag === 'img' || tag === 'canvas') {
-    if (tag === 'svg' && node.getBoundingClientRect().width <= 32 && node.getBoundingClientRect().height <= 32) return;
+    if (!budget.archive && tag === 'svg' && node.getBoundingClientRect().width <= 32 && node.getBoundingClientRect().height <= 32) return;
     const alt = node.getAttribute('alt') || node.getAttribute('aria-label') || (tag === 'svg' || tag === 'canvas' ? 'Diagram' : 'Image');
-    const data = budget.remaining > 0 ? await imageData(node) || await visibleSnapshot(node) : '';
+    const data = budget.remaining <= 0 ? '' : budget.archive && tag === 'img' ? budget.archive.image(node) :
+      await imageData(node) || (!budget.archive ? await visibleSnapshot(node) : '');
     if (data && data.length <= Math.min(budget.remaining, 3_000_000)) {
       budget.remaining -= data.length;
       const image = output.createElement('img');
@@ -121,14 +134,14 @@ async function copyContent(node, parent, output, budget, depth = 0) {
     return;
   }
   if (tag === 'iframe') {
-    const frame = node.contentDocument?.body;
+    const frame = budget.archive ? budget.archive.frame(node) : node.contentDocument?.body;
     if (frame) {
       await copyContent(frame, parent, output, budget, depth);
       return;
     }
   }
   if (['iframe', 'object', 'embed', 'video', 'audio'].includes(tag)) {
-    const snapshot = budget.remaining > 0 ? await visibleSnapshot(node) : '';
+    const snapshot = !budget.archive && budget.remaining > 0 ? await visibleSnapshot(node) : '';
     if (snapshot && snapshot.length <= budget.remaining) {
       const image = output.createElement('img');
       image.setAttribute('src', snapshot);
@@ -145,14 +158,15 @@ async function copyContent(node, parent, output, budget, depth = 0) {
     return;
   }
   // Keep site layout wrappers and deep markup out of the Notes document tree.
-  const keepWrapper = !budget.page || !['article', 'section', 'div', 'span'].includes(tag) ||
-    ['group','radiogroup'].includes(node.getAttribute('role'));
-  const target = depth < 40 && keepWrapper && allowed.has(tag) ? output.createElement(tag) : parent;
+  const callout = ['group','radiogroup','alert','note'].includes(node.getAttribute('role')) || ['fieldset','details'].includes(tag);
+  const exportTag = ['fieldset','details'].includes(tag) ? 'div' : ['legend','summary'].includes(tag) ? 'p' : tag;
+  const keepWrapper = !budget.page || !['article', 'section', 'div', 'span'].includes(exportTag) || callout;
+  const target = depth < 40 && keepWrapper && allowed.has(exportTag) ? output.createElement(exportTag) : parent;
   if (tag === 'a') {
-    const link = webLink(node.getAttribute('href') ?? '');
+    const link = webLink(budget.archive ? budget.archive.link(node) : node.getAttribute('href') ?? '');
     if (link && node.hasAttribute('href')) target.setAttribute('href', link);
   }
-  if (target !== parent && (node.getAttribute('role') === 'group' || node.getAttribute('role') === 'radiogroup' || tag === 'fieldset')) target.setAttribute('data-callout', 'true');
+  if (target !== parent && callout) target.setAttribute('data-callout', 'true');
   if (target !== parent) parent.append(target);
   for (const child of node.childNodes) await copyContent(child, target, output, budget, depth + Number(target !== parent));
   if (tag === 'pre' && node.textContent.trim().startsWith('<svg')) {
@@ -186,11 +200,11 @@ async function appendTurns(doc, messages, budget) {
   }
 }
 
-function finishNote(doc, title, batchId, id) {
+function finishNote(doc, title, batchId, id, source = location.origin + location.pathname) {
   const rich = new XMLSerializer().serializeToString(doc);
   const parsed = new DOMParser().parseFromString(rich, 'application/xml');
   if (parsed.documentElement.localName !== 'notes') throw new Error('The page contains markup that could not be exported.');
-  return {id, title, batchId, rich, source: location.origin + location.pathname};
+  return {id, title, batchId, rich, source};
 }
 
 async function exportNote(messages, title, batchId, id) {

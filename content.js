@@ -161,7 +161,7 @@ let preferredBatch = 'inbox';
 
 function setStatus(message) { status.textContent = message; }
 async function request(type, values = {}) {
-  const windowId = type === 'scan' || type === 'extract' ? (await chrome.windows.getCurrent()).id : undefined;
+  const windowId = ['scan', 'extract', 'archive'].includes(type) ? (await chrome.windows.getCurrent()).id : undefined;
   const reply = await chrome.runtime.sendMessage({type, windowId, ...values});
   if (!reply || reply.error) {
     recordDiagnostic('request_failed', {request: type, code: reply?.code || 'no_response'});
@@ -193,7 +193,7 @@ pageMode.addEventListener('change', updateCount);
 function updateCount() {
   const selected = messages.filter(message => message.check?.checked).length;
   count.textContent = pageMode.checked ? 'Full page' : selected + '/' + messages.length;
-  exportButton.disabled = busy || !source || (!pageMode.checked && selected === 0);
+  exportButton.disabled = busy || (!pageMode.checked && (!source || selected === 0));
 }
 
 function setSelection(mode) {
@@ -245,11 +245,12 @@ async function refreshMessages(keepSelection = false) {
   }
   if (!messages.length) messageList.append(element('p', 'Try full chat page capture if the conversation is visible.', 'muted'));
   updateCount();
-  setStatus(messages.length ? 'Found ' + messages.length + ' loaded messages. Review your selection.' : 'No readable turns in the active tab. Open the conversation itself, then refresh.');
+  setStatus(messages.length ? 'Found ' + messages.length + ' loaded messages. Review your selection.' : 'No individual turns detected. Use Capture with Chrome for the page and its embedded content.');
 }
 selection.append(action('Refresh chat', () => refreshMessages(true)));
 selection.append(action('Download full page HTML', () => runExport(true)));
 selection.append(action('Send entire chat to Notes', () => runExport(true, 'notes')));
+selection.append(action('Capture with Chrome', () => runExport(true, format.value, false, true)));
 selection.append(action('Capture highlighted text', () => runExport(false, 'notes', true)));
 selection.append(action('Download log', downloadLog));
 
@@ -299,7 +300,7 @@ function downloadHtml(note) {
   policy.content = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
   html.head.prepend(policy);
   const styles = html.createElement('style');
-  styles.textContent = 'body{max-width:860px;margin:3rem auto;padding:0 1rem;font:16px/1.6 system-ui;color:#202020}img{max-width:100%}pre{white-space:pre-wrap;background:#f3f0e8;padding:1rem}td,th{border:1px solid #bbb;padding:.35rem}table{border-collapse:collapse}';
+  styles.textContent = 'body{max-width:860px;margin:3rem auto;padding:0 1rem;font:16px/1.6 system-ui;color:#202020}img{max-width:100%}pre,.callout{background:#f3f0e8;padding:1rem;border-radius:8px}pre{white-space:pre-wrap}td,th{border:1px solid #bbb;padding:.35rem}table{border-collapse:collapse}';
   html.head.append(styles);
   const heading = html.createElement('h1');
   heading.textContent = note.title;
@@ -309,6 +310,7 @@ function downloadHtml(note) {
     if (node.nodeType === Node.TEXT_NODE) { parent.append(node.textContent); return; }
     if (!allowed.has(node.localName)) return;
     const item = html.createElement(node.localName);
+    if (node.getAttribute('data-callout') === 'true') item.className = 'callout';
     for (const name of ['href', 'src', 'alt']) {
       const value = node.getAttribute(name);
       if (value !== null && (name === 'alt' || (name === 'href' ? /^https?:\/\//i.test(value) : /^data:image\/(png|jpeg);base64,/.test(value)))) item.setAttribute(name, value);
@@ -326,13 +328,14 @@ function downloadHtml(note) {
   recordDiagnostic('html_downloaded');
 }
 
-async function runExport(forcePage = false, pageFormat = 'html', captureSelection = false) {
+async function runExport(forcePage = false, pageFormat = 'html', captureSelection = false, forceArchive = false) {
   if (busy) return;
-  if ((forcePage || captureSelection) && !source) {
+  if (captureSelection && !source) {
     await refreshMessages();
     if (!source) return;
   }
   const capturePage = forcePage || pageMode.checked;
+  const useArchive = !captureSelection && capturePage && (forceArchive || !messages.length || !source);
   const scan = capturePage || captureSelection ? {source, messages: []} : await request('scan');
   const live = new Map(scan.messages.map(message => [message.key, message]));
   if (source !== scan.source) {
@@ -349,16 +352,22 @@ async function runExport(forcePage = false, pageFormat = 'html', captureSelectio
   }
   const chosenFormat = forcePage || captureSelection ? pageFormat : format.value;
   const name = title.value.trim() || 'ChatGPT lesson';
-  const fingerprint = JSON.stringify([source, capturePage, captureSelection, name, batch.value, selected.map(item => [item.key, item.text])]);
+  const fingerprint = JSON.stringify([source, capturePage, captureSelection, useArchive, name, batch.value, selected.map(item => [item.key, item.text])]);
   if (retry?.fingerprint !== fingerprint) retry = {fingerprint, id: crypto.randomUUID()};
   busy = true;
   updateCount();
   setStatus(captureSelection ? 'Preparing highlighted text…' : capturePage ? 'Preparing full chat page…' : 'Preparing selected messages…');
-  recordDiagnostic('export_started', {mode: captureSelection ? 'highlight' : capturePage ? 'page' : 'messages', format: chosenFormat, selected: selected.length});
+  recordDiagnostic('export_started', {mode: captureSelection ? 'highlight' : capturePage ? 'page' : 'messages', method: useArchive ? 'chrome_snapshot' : 'dom', format: chosenFormat, selected: selected.length});
   let stage = 'capture';
   let note;
   try {
-    note = await request('extract', {source, page:capturePage, selection:captureSelection, keys: selected.map(item => item.key), title:name, batchId:batch.value, id:retry.id});
+    if (useArchive) {
+      setStatus('Reading Chrome’s page snapshot…');
+      const snapshot = await request('archive', {source});
+      note = await archiveNote(snapshot, name, batch.value, retry.id);
+    } else {
+      note = await request('extract', {source, page:capturePage, selection:captureSelection, keys: selected.map(item => item.key), title:name, batchId:batch.value, id:retry.id});
+    }
     recordDiagnostic('capture_complete', {characters: note.rich.length});
     stage = chosenFormat;
     if (chosenFormat === 'notes') {
