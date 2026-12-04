@@ -161,7 +161,10 @@ let preferredBatch = 'inbox';
 function setStatus(message) { status.textContent = message; }
 async function request(type, values = {}) {
   const reply = await chrome.runtime.sendMessage({type, ...values});
-  if (!reply || reply.error) throw new Error(reply?.error || 'The extension is unavailable. Reload this chat and try again.');
+  if (!reply || reply.error) {
+    recordDiagnostic('request_failed', {request: type, code: reply?.code || 'no_response'});
+    throw Object.assign(new Error(reply?.error || 'The extension is unavailable. Reload this chat and try again.'), {code: reply?.code});
+  }
   return reply.value;
 }
 
@@ -217,6 +220,7 @@ async function refreshMessages(keepSelection = false) {
   finally { messageList.removeAttribute('aria-busy'); }
   source = scan.source;
   messages = scan.messages;
+  recordDiagnostic('scan_complete', {messages: messages.length});
   const sameConversation = oldSource === source;
   const earlier = new Map(keepSelection && sameConversation ? previous.map(message => [message.key, message.check.checked]) : []);
   if (!sameConversation) {
@@ -242,8 +246,32 @@ async function refreshMessages(keepSelection = false) {
   setStatus(messages.length ? 'Found ' + messages.length + ' loaded messages. Review your selection.' : 'No readable turns in the active tab. Open the conversation itself, then refresh.');
 }
 selection.append(action('Refresh chat', () => refreshMessages(true)));
+selection.append(action('Download log', downloadLog));
+
+let pendingLog = Promise.resolve();
+function recordDiagnostic(event, details = {}) {
+  pendingLog = pendingLog.then(async () => {
+    const {diagnostics = []} = await chrome.storage.local.get('diagnostics');
+    diagnostics.push({time: new Date().toISOString(), event, ...details});
+    await chrome.storage.local.set({diagnostics: diagnostics.slice(-200)});
+  }).catch(() => {});
+}
+
+async function downloadLog() {
+  await pendingLog;
+  const {diagnostics = []} = await chrome.storage.local.get('diagnostics');
+  const version = chrome.runtime.getManifest().version;
+  const lines = [JSON.stringify({extension: 'Trading Workspace', version}), ...diagnostics.map(entry => JSON.stringify(entry))];
+  const url = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], {type: 'text/plain'}));
+  const link = element('a');
+  link.href = url;
+  link.download = 'trading-workspace-diagnostics.log';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
 
 async function openDrawer() {
+  recordDiagnostic('panel_opened');
   const saved = await chrome.storage.local.get(['captureMode', 'preferredBatch']);
   captureMode = saved.captureMode || 'all';
   preferredBatch = saved.preferredBatch || preferredBatch;
@@ -260,7 +288,8 @@ async function openDrawer() {
 
 async function runExport() {
   if (busy) return;
-  const scan = await request('scan');
+  const capturePage = pageMode.checked;
+  const scan = capturePage ? {source, messages: []} : await request('scan');
   const live = new Map(scan.messages.map(message => [message.key, message]));
   if (source !== scan.source) {
     await refreshMessages();
@@ -269,7 +298,7 @@ async function runExport() {
   }
   const checked = messages.filter(message => message.check.checked);
   const selected = checked.map(message => live.get(message.key)).filter(Boolean);
-  if (!pageMode.checked && (!selected.length || selected.length !== checked.length)) {
+  if (!capturePage && (!selected.length || selected.length !== checked.length)) {
     refreshMessages(true);
     setStatus('Messages changed. Review the selection and export again.');
     return;
@@ -277,15 +306,20 @@ async function runExport() {
   const chosenFormat = format.value;
   if (chosenFormat === 'notes' && !batch.value) { setStatus('Pair the Windows app and choose a batch.'); return; }
   const name = title.value.trim() || 'ChatGPT lesson';
-  const fingerprint = JSON.stringify([source, pageMode.checked, name, batch.value, (pageMode.checked ? scan.messages : selected).map(item => [item.key, item.text])]);
+  const fingerprint = JSON.stringify([source, capturePage, name, batch.value, selected.map(item => [item.key, item.text])]);
   if (retry?.fingerprint !== fingerprint) retry = {fingerprint, id: crypto.randomUUID()};
   busy = true;
   updateCount();
-  setStatus('Preparing selected messages…');
+  setStatus(capturePage ? 'Preparing full chat page…' : 'Preparing selected messages…');
+  recordDiagnostic('export_started', {mode: capturePage ? 'page' : 'messages', format: chosenFormat, selected: selected.length});
+  let stage = 'capture';
   try {
-    const note = await request('extract', {source, page:pageMode.checked, keys: selected.map(item => item.key), title:name, batchId:batch.value, id:retry.id});
+    const note = await request('extract', {source, page:capturePage, keys: selected.map(item => item.key), title:name, batchId:batch.value, id:retry.id});
+    recordDiagnostic('capture_complete', {characters: note.rich.length});
+    stage = chosenFormat;
     if (chosenFormat === 'notes') {
       await request('send', {note});
+      recordDiagnostic('notes_saved');
       await chrome.storage.local.set({preferredBatch: note.batchId});
       retry = null;
       setStatus('Saved to ' + (batch.selectedOptions[0]?.textContent || 'Notes') + '.');
@@ -303,7 +337,10 @@ async function runExport() {
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
       setStatus('Markdown exported.');
     }
-  } catch (error) { setStatus(error.message); }
+  } catch (error) {
+    recordDiagnostic('export_failed', {stage, code: error.code || 'unclassified'});
+    setStatus(error.message);
+  }
   finally { busy = false; updateCount(); }
 }
 

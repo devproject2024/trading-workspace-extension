@@ -22,13 +22,16 @@ async function localRequest(path, method = 'GET', body, suppliedKey) {
       method,
       headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(path === '/notes' ? 30000 : 8000)
     });
   } catch {
-    throw new Error('Open Trading Workspace on Windows and try again.');
+    throw Object.assign(new Error('The Windows app did not respond. Open Trading Workspace and try again.'), {code:'bridge_unreachable'});
   }
-  if (response.status === 401) throw new Error('Copy the current pairing key from Windows Settings.');
-  if (!response.ok) throw new Error('Windows could not save this item (' + response.status + ').');
+  const failure = message => Object.assign(new Error(message), {code:'http_' + response.status});
+  if (response.status === 401) throw failure('Copy the current pairing key from Windows Settings.');
+  if (response.status === 413) throw failure('This capture is too large for Notes. Export fewer messages or save it as Markdown.');
+  if (response.status === 404) throw failure('The destination batch is unavailable. Refresh the batch list and select it again.');
+  if (!response.ok) throw failure('Windows could not save this item (' + response.status + ').');
   return response.json();
 }
 
@@ -66,6 +69,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return true;
   }
   if (sender.url !== chrome.runtime.getURL('panel.html')) return;
-  handle(message).then(value => reply({value}), error => reply({error: error.message}));
+  handle(message).then(value => reply({value}), error => reply({error: error.message, code: error.code}));
   return true;
 });

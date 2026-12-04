@@ -76,7 +76,7 @@ async function visibleSnapshot(node) {
   } catch { return ''; }
 }
 
-async function copyContent(node, parent, output, budget) {
+async function copyContent(node, parent, output, budget, depth = 0) {
   if (node.nodeType === Node.TEXT_NODE) {
     parent.append(output.createTextNode(node.nodeValue.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')));
     return;
@@ -123,7 +123,7 @@ async function copyContent(node, parent, output, budget) {
   if (tag === 'iframe') {
     const frame = node.contentDocument?.body;
     if (frame) {
-      await copyContent(frame, parent, output, budget);
+      await copyContent(frame, parent, output, budget, depth);
       return;
     }
   }
@@ -144,14 +144,17 @@ async function copyContent(node, parent, output, budget) {
     parent.append(output.createTextNode(node.querySelector('annotation')?.textContent || node.innerText));
     return;
   }
-  const target = allowed.has(tag) ? output.createElement(tag) : parent;
+  // Keep site layout wrappers and deep markup out of the Notes document tree.
+  const keepWrapper = !budget.page || !['article', 'section', 'div', 'span'].includes(tag) ||
+    ['group','radiogroup'].includes(node.getAttribute('role'));
+  const target = depth < 40 && keepWrapper && allowed.has(tag) ? output.createElement(tag) : parent;
   if (tag === 'a') {
     const link = webLink(node.getAttribute('href') ?? '');
     if (link && node.hasAttribute('href')) target.setAttribute('href', link);
   }
   if (target !== parent && (node.getAttribute('role') === 'group' || node.getAttribute('role') === 'radiogroup' || tag === 'fieldset')) target.setAttribute('data-callout', 'true');
   if (target !== parent) parent.append(target);
-  for (const child of node.childNodes) await copyContent(child, target, output, budget);
+  for (const child of node.childNodes) await copyContent(child, target, output, budget, depth + Number(target !== parent));
   if (tag === 'pre' && node.textContent.trim().startsWith('<svg')) {
     const parsed = new DOMParser().parseFromString(node.textContent.trim(), 'image/svg+xml');
     const svg = parsed.documentElement;
@@ -180,7 +183,10 @@ async function exportNote(messages, title, batchId, id) {
     await copyContent(message.content, article, doc, budget);
     doc.documentElement.append(article);
   }
-  return {id, title, batchId, rich: new XMLSerializer().serializeToString(doc), source: location.origin + location.pathname};
+  const rich = new XMLSerializer().serializeToString(doc);
+  const parsed = new DOMParser().parseFromString(rich, 'application/xml');
+  if (parsed.documentElement.localName !== 'notes') throw new Error('The page contains markup that could not be exported.');
+  return {id, title, batchId, rich, source: location.origin + location.pathname};
 }
 
 function markdown(node) {

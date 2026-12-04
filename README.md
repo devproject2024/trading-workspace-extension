@@ -10,6 +10,8 @@ Refresh chat rescans loaded conversation messages, including offscreen content a
 
 Enable **Capture full chat page** to export the loaded main content as one document, even if the message picker cannot identify individual turns. The capture excludes navigation, the composer, and form field values. This mode uses the same Notes, Markdown, and PDF destinations.
 
+If an export fails, reproduce the issue and choose **Download log**. The log contains recent operation timestamps, counts, and error codes. It excludes chat content, note titles, URLs, and pairing keys.
+
 SVGs and canvases become image snapshots. SVG code also gets a preview when valid. Quiz labels, choices, tables and code remain readable. Inaccessible embeds can receive a visible snapshot when on screen and Chrome's activeTab permission is granted through the toolbar icon. Some protected content can only be opened in the source chat. Imports preserve static content, while the source link retains access to original interactions.
 
 The extension follows the system light/dark setting, uses the supplied cream/orange and warm dark palette, and bundles Bricolage Grotesque, Inter and JetBrains Mono with their font licenses. There is no package-manager build step.
