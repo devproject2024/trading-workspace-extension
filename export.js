@@ -181,6 +181,9 @@ async function exportNote(messages, title, batchId, id) {
     label.textContent = message.role === 'page' ? 'Chat page' : message.role === 'user' ? 'You' : 'ChatGPT';
     article.append(label);
     await copyContent(message.content, article, doc, budget);
+    if (budget.page && article.textContent.trim() === label.textContent && !article.querySelector('img')) {
+      throw new Error('No readable page content was captured. Open the conversation and wait for it to load.');
+    }
     doc.documentElement.append(article);
   }
   const rich = new XMLSerializer().serializeToString(doc);

@@ -146,6 +146,7 @@ const count = element('span', '', 'muted');
 const format = element('select', '', 'grow');
 format.setAttribute('aria-label', 'Export format');
 for (const [value, label] of [['notes', 'Send to Notes'], ['md', 'Markdown'], ['pdf', 'PDF']]) format.add(new Option(label, value));
+format.add(new Option('HTML file', 'html'));
 const footer = element('div', '', 'row');
 const exportButton = action('Export', runExport, 'primary');
 footer.append(count, format, exportButton);
@@ -246,6 +247,7 @@ async function refreshMessages(keepSelection = false) {
   setStatus(messages.length ? 'Found ' + messages.length + ' loaded messages. Review your selection.' : 'No readable turns in the active tab. Open the conversation itself, then refresh.');
 }
 selection.append(action('Refresh chat', () => refreshMessages(true)));
+selection.append(action('Download full page HTML', () => runExport(true)));
 selection.append(action('Download log', downloadLog));
 
 let pendingLog = Promise.resolve();
@@ -286,9 +288,48 @@ async function openDrawer() {
   await loadBatches();
 }
 
-async function runExport() {
+function downloadHtml(note) {
+  const xml = new DOMParser().parseFromString(note.rich, 'application/xml');
+  const html = document.implementation.createHTMLDocument(note.title);
+  const policy = html.createElement('meta');
+  policy.httpEquiv = 'Content-Security-Policy';
+  policy.content = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+  html.head.prepend(policy);
+  const styles = html.createElement('style');
+  styles.textContent = 'body{max-width:860px;margin:3rem auto;padding:0 1rem;font:16px/1.6 system-ui;color:#202020}img{max-width:100%}pre{white-space:pre-wrap;background:#f3f0e8;padding:1rem}td,th{border:1px solid #bbb;padding:.35rem}table{border-collapse:collapse}';
+  html.head.append(styles);
+  const heading = html.createElement('h1');
+  heading.textContent = note.title;
+  html.body.append(heading);
+  // Content has already been normalized to the export allowlist by the reader.
+  function appendNode(parent, node) {
+    if (node.nodeType === Node.TEXT_NODE) { parent.append(node.textContent); return; }
+    if (!allowed.has(node.localName)) return;
+    const item = html.createElement(node.localName);
+    for (const name of ['href', 'src', 'alt']) {
+      const value = node.getAttribute(name);
+      if (value !== null && (name === 'alt' || (name === 'href' ? /^https?:\/\//i.test(value) : /^data:image\/(png|jpeg);base64,/.test(value)))) item.setAttribute(name, value);
+    }
+    for (const child of node.childNodes) appendNode(item, child);
+    parent.append(item);
+  }
+  for (const child of xml.documentElement.childNodes) appendNode(html.body, child);
+  const url = URL.createObjectURL(new Blob(['<!doctype html>\n', html.documentElement.outerHTML], {type:'text/html;charset=utf-8'}));
+  const link = element('a');
+  link.href = url;
+  link.download = (note.title.replace(/[<>:"/\\|?*]/g, '-').slice(0, 120) || 'chat') + '.html';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  recordDiagnostic('html_downloaded');
+}
+
+async function runExport(forcePage = false) {
   if (busy) return;
-  const capturePage = pageMode.checked;
+  if (forcePage && !source) {
+    await refreshMessages();
+    if (!source) return;
+  }
+  const capturePage = forcePage || pageMode.checked;
   const scan = capturePage ? {source, messages: []} : await request('scan');
   const live = new Map(scan.messages.map(message => [message.key, message]));
   if (source !== scan.source) {
@@ -303,8 +344,7 @@ async function runExport() {
     setStatus('Messages changed. Review the selection and export again.');
     return;
   }
-  const chosenFormat = format.value;
-  if (chosenFormat === 'notes' && !batch.value) { setStatus('Pair the Windows app and choose a batch.'); return; }
+  const chosenFormat = forcePage ? 'html' : format.value;
   const name = title.value.trim() || 'ChatGPT lesson';
   const fingerprint = JSON.stringify([source, capturePage, name, batch.value, selected.map(item => [item.key, item.text])]);
   if (retry?.fingerprint !== fingerprint) retry = {fingerprint, id: crypto.randomUUID()};
@@ -313,16 +353,21 @@ async function runExport() {
   setStatus(capturePage ? 'Preparing full chat page…' : 'Preparing selected messages…');
   recordDiagnostic('export_started', {mode: capturePage ? 'page' : 'messages', format: chosenFormat, selected: selected.length});
   let stage = 'capture';
+  let note;
   try {
-    const note = await request('extract', {source, page:capturePage, keys: selected.map(item => item.key), title:name, batchId:batch.value, id:retry.id});
+    note = await request('extract', {source, page:capturePage, keys: selected.map(item => item.key), title:name, batchId:batch.value, id:retry.id});
     recordDiagnostic('capture_complete', {characters: note.rich.length});
     stage = chosenFormat;
     if (chosenFormat === 'notes') {
+      if (!note.batchId) throw Object.assign(new Error('Windows has no available destination batch. Pair or refresh the batch list.'), {code:'no_batch'});
       await request('send', {note});
       recordDiagnostic('notes_saved');
       await chrome.storage.local.set({preferredBatch: note.batchId});
       retry = null;
       setStatus('Saved to ' + (batch.selectedOptions[0]?.textContent || 'Notes') + '.');
+    } else if (chosenFormat === 'html') {
+      downloadHtml(note);
+      setStatus('HTML downloaded.');
     } else if (chosenFormat === 'pdf') {
       await request('print', {note});
       setStatus('Choose Save as PDF in Chrome’s print dialog.');
@@ -339,7 +384,10 @@ async function runExport() {
     }
   } catch (error) {
     recordDiagnostic('export_failed', {stage, code: error.code || 'unclassified'});
-    setStatus(error.message);
+    if (capturePage && stage === 'notes' && note) {
+      downloadHtml(note);
+      setStatus(error.message + ' The capture was downloaded as HTML.');
+    } else setStatus(error.message);
   }
   finally { busy = false; updateCount(); }
 }

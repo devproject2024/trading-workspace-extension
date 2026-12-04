@@ -48,7 +48,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       return;
     }
     if (message.page) {
-      const content = document.querySelector('main, [role="main"]') || document.body;
+      const main = document.querySelector('main, [role="main"]');
+      const content = main && (main.textContent.trim() || main.querySelector('img, svg, canvas, iframe')) ? main : document.body;
       exportNote([{role:'page', content}], message.title, message.batchId, message.id)
         .then(value => reply({value}), error => reply({error:error.message}));
       return true;
