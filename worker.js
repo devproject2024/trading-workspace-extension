@@ -1,0 +1,70 @@
+const bridge = 'http://127.0.0.1:43871';
+
+chrome.sidePanel.setPanelBehavior({openPanelOnActionClick: true});
+
+async function conversationRequest(message) {
+  const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+  if (!tab?.id) throw new Error('Open a ChatGPT conversation in the active tab.');
+  let response;
+  try { response = await chrome.tabs.sendMessage(tab.id, message); }
+  catch { throw new Error('Open ChatGPT and reload the tab after updating this extension.'); }
+  if (response?.error) throw new Error(response.error);
+  return response?.value;
+}
+
+async function localRequest(path, method = 'GET', body, suppliedKey) {
+  const key = suppliedKey ?? (await chrome.storage.local.get('pairingKey')).pairingKey;
+  if (!/^[a-f0-9]{64}$/i.test(key ?? '')) throw new Error('Pair the Windows app first.');
+  let response;
+  try {
+    response = await fetch(bridge + path, {
+      method,
+      headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(8000)
+    });
+  } catch {
+    throw new Error('Open Trading Workspace on Windows and try again.');
+  }
+  if (response.status === 401) throw new Error('Copy the current pairing key from Windows Settings.');
+  if (!response.ok) throw new Error('Windows could not save this item (' + response.status + ').');
+  return response.json();
+}
+
+async function handle(message) {
+  switch (message.type) {
+    case 'scan': return conversationRequest({type: 'scan'});
+    case 'extract': return conversationRequest(message);
+    case 'pair': {
+      const batches = await localRequest('/batches', 'GET', undefined, message.key);
+      await chrome.storage.local.set({pairingKey: message.key});
+      return batches;
+    }
+    case 'batches': return localRequest('/batches');
+    case 'newBatch': return localRequest('/batches', 'POST', {name: message.name});
+    case 'send': return localRequest('/notes', 'POST', message.note);
+    case 'print': {
+      const id = crypto.randomUUID();
+      await chrome.storage.session.set({['print:' + id]: message.note});
+      try { await chrome.tabs.create({url: chrome.runtime.getURL('print.html#' + id)}); }
+      catch (error) { await chrome.storage.session.remove('print:' + id); throw error; }
+      return true;
+    }
+    default: throw new Error('Unknown request.');
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (sender.id !== chrome.runtime.id) return;
+  if (message.type === 'snapshot' && sender.tab?.active && /^https:\/\/(chatgpt\.com|chat\.openai\.com)\//.test(sender.url || '')) {
+    chrome.tabs.captureVisibleTab(sender.tab.windowId, {format: 'png'}).then(value => reply({value}), () => reply({error: 'Click the Chrome toolbar extension icon to allow a visual snapshot.'}));
+    return true;
+  }
+  if (message.type === 'openPanel' && sender.tab?.id) {
+    chrome.sidePanel.open({tabId: sender.tab.id}).then(() => reply({value: true}), error => reply({error: error.message}));
+    return true;
+  }
+  if (sender.url !== chrome.runtime.getURL('panel.html')) return;
+  handle(message).then(value => reply({value}), error => reply({error: error.message}));
+  return true;
+});

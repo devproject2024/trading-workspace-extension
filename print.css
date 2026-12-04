@@ -1,0 +1,12 @@
+@font-face { font-family: Inter; src: url('fonts/Inter-Regular.ttf'); }
+@font-face { font-family: 'JetBrains Mono'; src: url('fonts/JetBrainsMono-Regular.ttf'); }
+body { color: #202020; background: #f9f7f3; font: 16px/1.55 Inter, "Segoe UI", system-ui, sans-serif; margin: 0; }
+main { max-width: 850px; margin: 30px auto; padding: 0 24px; }
+article { margin: 24px 0; padding-top: 8px; border-top: 1px solid #dcd2e6; }
+table { border-collapse: collapse; width: 100%; }
+td, th { border: 1px solid #dcd2e6; padding: 6px 10px; text-align: left; }
+pre { white-space: pre-wrap; background: #202020; color: #fcfcfc; padding: 20px; border-radius: 10px; font-family: 'JetBrains Mono', monospace; }
+blockquote { border-left: 3px solid #8e68bf; margin-left: 0; padding-left: 12px; }
+img { max-width: 100%; }
+button { border: 0; border-radius: 9px; padding: 9px 14px; background: #5930a1; color: white; cursor: pointer; }
+@media print { button { display: none; } main { margin: 0; padding: 0; } h1, h2, h3 { break-after: avoid; } tr, img { break-inside: avoid; } }
